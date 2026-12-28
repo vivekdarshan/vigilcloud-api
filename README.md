@@ -19,7 +19,7 @@ tests/            real PostgreSQL, with AWS simulated by moto
 ```powershell
 uv run uvicorn app.main:app --reload --port 8000
 uv run python -m app.worker.main
-uv run pytest -n 6 -q
+uv run pytest -n 3 -q
 uv run ruff check .
 ```
 

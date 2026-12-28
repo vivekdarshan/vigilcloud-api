@@ -358,6 +358,13 @@ def test_findings_are_listed_worst_first_and_can_be_filtered(env):
     assert ids("status=open&status=suppressed") == {f["id"] for f in everything}
     assert ids("search=SITE") == {f["id"] for f in everything if f["resourceName"] == "site"}
     assert ids("search=%25") == set()
+    assert owner.get("/findings?control=nonsense").status_code == 422
+    # Exactly the findings that the compliance page counts, and 5.2 isn't 5.20
+    for control in owner.get("/compliance").json()["controls"]:
+        number = control["controlId"]
+        assert ids(f"control={number}&status=open") == set(control["failingFindingIds"])
+        assert ids(f"control={number}&status=suppressed") == set(control["exceptionFindingIds"])
+    assert ids("control=5.2")
     assert owner.get("/findings?status=nonsense").status_code == 422
 
 

@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field, StringConstraints, model_validator
-from sqlalchemy import Select, case, select
+from sqlalchemy import Select, any_, case, literal, select
 
 from app.core.audit import audit
 from app.core.context import RequestContext, require
@@ -190,6 +190,10 @@ def list_findings(
     search: Annotated[
         str | None, Query(max_length=200, description="Part of a title, or a resource name or ID")
     ] = None,
+    control: Annotated[
+        str | None,
+        Query(pattern=r"^\d+(\.\d+)+$", max_length=20, description="A CIS AWS control, like 5.2"),
+    ] = None,
 ) -> Page[FindingOut]:
     """Worst first, then newest."""
     query = _findings_query()
@@ -201,6 +205,8 @@ def list_findings(
         query = query.where(SecurityFinding.severity == severity)
     if status:
         query = query.where(SecurityFinding.status.in_(status))
+    if control:
+        query = query.where(literal(f"CIS AWS {control}") == any_(SecurityFinding.compliance_refs))
     if search and search.strip():
         term = search.strip()
         query = query.where(
