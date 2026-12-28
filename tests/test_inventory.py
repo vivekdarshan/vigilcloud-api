@@ -27,9 +27,9 @@ def names(member, **params):
 
 
 def test_every_collected_type_has_a_common_name():
-    from app.connectors.aws.discovery import GLOBAL, REGIONAL, TRAIL
+    from app.connectors.aws.discovery import ACCOUNT, GLOBAL, REGIONAL, TRAIL
 
-    assert {*GLOBAL, *REGIONAL, TRAIL} == set(NORMALIZED_TYPES)
+    assert {*GLOBAL, *REGIONAL, ACCOUNT, TRAIL} == set(NORMALIZED_TYPES)
 
 
 def test_assets_can_be_filtered_and_searched(env):

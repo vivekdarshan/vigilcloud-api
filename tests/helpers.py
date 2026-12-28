@@ -1,5 +1,6 @@
 """Ready-made discovery data and a way to save it as a finished scan."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,6 +14,7 @@ from app.scanning.types import (
     BUCKET,
     DB_INSTANCE,
     IAM_USER,
+    INSTANCE,
     SECURITY_GROUP,
     TRAIL,
     VOLUME,
@@ -59,6 +61,7 @@ def bucket(name: str = "data", **config) -> DiscoveredAsset:
             "organization": {"member": False, "blockPublicAccess": False, "errors": []},
             "encryption": "SSE-S3",
             "versioning": True,
+            "accessLogging": True,
             **config,
         },
     )
@@ -81,7 +84,12 @@ def group(*rules, group_id: str = "sg-1", attached: int | None = 1, public: int 
     return asset(
         SECURITY_GROUP,
         group_id,
-        {"inboundRules": list(rules), "attachedResources": attached, "publicResources": public},
+        {
+            "inboundRules": list(rules),
+            "outboundRuleCount": 1,
+            "attachedResources": attached,
+            "publicResources": public,
+        },
     )
 
 
@@ -94,13 +102,51 @@ def database(**config) -> DiscoveredAsset:
             "storageEncrypted": True,
             "port": 5432,
             "securityGroupIds": ["sg-1"],
+            "autoMinorVersionUpgrade": True,
+            "backupRetentionDays": 7,
+            "deletionProtection": True,
+            "cluster": None,
+            "replicaOf": None,
             **config,
         },
     )
 
 
 def user(**config) -> DiscoveredAsset:
-    return asset(IAM_USER, "alice", {"consoleAccess": True, "mfaEnabled": False, **config})
+    return asset(
+        IAM_USER,
+        "alice",
+        {
+            "consoleAccess": True,
+            "mfaEnabled": False,
+            "passwordCreatedAt": days_ago(1),
+            "passwordLastUsedAt": days_ago(1),
+            "accessKeys": [],
+            "policies": [],
+            **config,
+        },
+    )
+
+
+def days_ago(days: int) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
+def access_key(created: int, used: int | None = 0, active: bool = True, key_id: str = "AKIA1"):
+    return {
+        "id": key_id,
+        "active": active,
+        "createdAt": days_ago(created),
+        "lastUsedAt": None if used is None else days_ago(used),
+    }
+
+
+def instance(**config) -> DiscoveredAsset:
+    return asset(
+        INSTANCE,
+        "i-1",
+        {"imdsEnabled": True, "imdsV2Required": True, "iamRole": None, **config},
+    )
 
 
 def volume(encrypted: bool | None) -> DiscoveredAsset:
@@ -116,13 +162,28 @@ def trail(name: str = "main", **config) -> DiscoveredAsset:
             "isLogging": True,
             "deliveryError": None,
             "managementEvents": "all",
+            "logFileValidation": True,
+            "kmsEncrypted": True,
+            "s3Bucket": "data",
             **config,
         },
     )
 
 
-def account() -> DiscoveredAsset:
-    return asset(ACCOUNT, "root", {})
+def account(**config) -> DiscoveredAsset:
+    return asset(
+        ACCOUNT,
+        "root",
+        {
+            "rootPassword": True,
+            "rootMfa": True,
+            "rootAccessKeys": False,
+            "passwordMinLength": 14,
+            "passwordReusePrevention": 24,
+            "ebsEncryptionByDefault": {REGION: True},
+            **config,
+        },
+    )
 
 
 ALL_SCOPES = [

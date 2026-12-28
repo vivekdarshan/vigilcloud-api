@@ -146,7 +146,7 @@ def test_a_finished_scan_keeps_its_counts(account):
     progress = body["progress"]
     assert (progress["phase"], progress["percent"]) == ("finished", 100)
     assert progress["resourcesDiscovered"] == body["assetsScanned"] == 3
-    assert progress["checksEvaluated"] == progress["checksTotal"] == 6
+    assert progress["checksEvaluated"] == progress["checksTotal"] == 12
     # Public bucket, open SSH and a console user without MFA
     assert progress["findingsDetected"] == 3
     assert account.get("/scans", params={"active": "true"}).json()["total"] == 0

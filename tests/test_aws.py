@@ -21,7 +21,9 @@ from app.connectors.aws.permissions import SCAN_ACTIONS, SESSION_POLICY, cloudfo
 from app.connectors.aws.sessions import PlatformAwsError, RoleAccessDenied
 from app.main import app
 from app.scanning.engine import evaluate
+from app.scanning.rules import RULES
 from app.scanning.types import (
+    ACCOUNT,
     BUCKET,
     IAM_USER,
     INSTANCE,
@@ -350,7 +352,23 @@ def test_discovery_reads_resources_and_the_checks_run_on_them(aws):
     iam.create_login_profile(UserName="console-user", Password="Testing-password-1")
     iam.create_user(UserName="key-user")
     iam.create_access_key(UserName="key-user")
+    iam.update_account_password_policy(MinimumPasswordLength=14)
     ec2 = boto3.client("ec2", region_name="eu-west-1")
+    ec2.enable_ebs_encryption_by_default()
+    boto3.client("rds", region_name="eu-west-1").create_db_instance(
+        DBInstanceIdentifier="orders",
+        DBInstanceClass="db.t3.micro",
+        Engine="postgres",
+        AllocatedStorage=20,
+        MasterUsername="admin1",
+        MasterUserPassword="Testing-password-1",
+        BackupRetentionPeriod=0,
+        AutoMinorVersionUpgrade=True,
+    )
+    boto3.client("cloudtrail", region_name="us-east-1").create_trail(
+        Name="audit", S3BucketName="private"
+    )
+    ec2.run_instances(ImageId=ec2.describe_images()["Images"][0]["ImageId"], MinCount=1, MaxCount=1)
     open_group = ec2.create_security_group(GroupName="open", Description="Open")["GroupId"]
     ec2.authorize_security_group_ingress(
         GroupId=open_group, IpProtocol="tcp", FromPort=22, ToPort=22, CidrIp="0.0.0.0/0"
@@ -368,9 +386,28 @@ def test_discovery_reads_resources_and_the_checks_run_on_them(aws):
     assert users["console-user"]["consoleAccess"] is True
     assert users["key-user"]["consoleAccess"] is False
     assert len(users["key-user"]["accessKeys"]) == 1
-    assert len(found.of_type(VOLUME)) == 1
+    assert len(found.of_type(VOLUME)) == 2  # one belongs to the instance
 
-    results = {(a.name, r.id): res for a, r, res in evaluate(found)}
+    root = found.of_type(ACCOUNT)[0].configuration
+    assert root["ebsEncryptionByDefault"] == {"us-east-1": False, "eu-west-1": True}
+    assert (root["rootMfa"], root["rootAccessKeys"]) == (False, False)
+    assert (root["passwordMinLength"], root["passwordReusePrevention"]) == (14, 0)
+
+    evaluated = evaluate(found)
+    # Every check understood what the collectors gave it
+    assert [r.id for _, r, res in evaluated if "couldn't be completed" in res.reason] == []
+    assert {r.id for _, r, _res in evaluated} == {r.id for r in RULES}
+    results = {(a.name, r.id): res for a, r, res in evaluated}
+    name = f"AWS account {ACCOUNT_ID}"
+    assert results[name, "aws-iam-root-mfa"].status == "fail"
+    assert results[name, "aws-iam-password-length"].status == "pass"
+    assert results[name, "aws-ebs-default-encryption"].evidence == {
+        "regionsWithoutDefaultEncryption": ["us-east-1"]
+    }
+    assert results["orders", "aws-rds-backups"].status == "fail"
+    assert results["orders", "aws-rds-minor-upgrades"].status == "pass"
+    assert results["audit", "aws-cloudtrail-bucket-logging"].status == "fail"
+    assert results["key-user", "aws-iam-unused-credentials"].status == "pass"
     assert results["open", "aws-sg-ssh-open"].status == "fail"
     assert results["console-user", "aws-iam-user-mfa"].status == "fail"
     assert results["key-user", "aws-iam-user-mfa"].status == "not_applicable"

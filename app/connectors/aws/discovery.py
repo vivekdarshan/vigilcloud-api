@@ -35,7 +35,6 @@ REGIONAL = {
     DB_INSTANCE: other.db_instances,
 }
 GLOBAL = {
-    ACCOUNT: other.account,
     BUCKET: s3.buckets,
     IAM_USER: other.iam_users,
     IAM_ROLE: other.iam_roles,
@@ -73,6 +72,7 @@ def discover(
         (resource_type, "global", lambda f=function: f(session, account_id))
         for resource_type, function in GLOBAL.items()
     ]
+    jobs.append((ACCOUNT, "global", lambda: other.account(session, account_id, regions)))
     jobs.append((TRAIL, "global", lambda: other.trails(session, regions)))
     jobs.extend(
         (resource_type, region, lambda f=function, r=region: f(session, r))

@@ -15,9 +15,11 @@ Exposure describes reachability, separately from the setting being wrong:
 
 import ipaddress
 import shlex
+from datetime import datetime, timedelta
 from typing import Any
 
 from app.scanning.types import (
+    BUCKET,
     SECURITY_GROUP,
     TRAIL,
     DiscoveredAsset,
@@ -37,6 +39,29 @@ def _simple(value: bool | None, good: str, bad: str, severity: str, control: str
     if value:
         return Result("pass", good, controls=controls)
     return Result("fail", bad, severity=severity, controls=controls)
+
+
+def _setting(
+    value: bool | None,
+    good: str,
+    bad: str,
+    severity: str,
+    control: str | None = None,
+    evidence: dict[str, Any] | None = None,
+    cli: str | None = None,
+) -> Result:
+    """Like _simple, for settings that have nothing to do with reachability: not
+    being able to read one says nothing about the asset's exposure."""
+    result = _simple(value, good, bad, severity, control)
+    result.exposure = "none"
+    result.evidence = evidence or {}
+    result.cli = cli if result.status == "fail" else None
+    return result
+
+
+def _unread(asset: DiscoveredAsset, name: str) -> bool:
+    """Whether a collector failed to read the setting with this name."""
+    return any(e.startswith(f"{name}:") for e in asset.configuration.get("readErrors", []))
 
 
 # ---------------------------------------------------------------- S3
@@ -191,6 +216,26 @@ def open_to_world(
     return versions, matching, unreadable
 
 
+def _reach(attached: int | None, public: int | None) -> tuple[str, str, str]:
+    """How much an open rule matters: (severity, exposure, explanation)."""
+    if public is None:
+        return "high", "unknown", "We couldn't read which resources use it."
+    if public > 0:
+        return (
+            "high",
+            "likely",
+            f"It is used by {public} network interface{'s' if public != 1 else ''} with a public"
+            " address. Route tables and network ACLs aren't checked, and could still block access.",
+        )
+    if attached:
+        return (
+            "medium",
+            "potential",
+            "Nothing that uses it has a public address, so it isn't reachable directly.",
+        )
+    return "low", "potential", "Nothing uses the group at the moment."
+
+
 def _admin_port(asset: DiscoveredAsset, port: int, service: str, protocols: tuple[str, ...]):
     c = asset.configuration
     versions, matching, unreadable = open_to_world(c["inboundRules"], port, protocols)
@@ -225,22 +270,8 @@ def _admin_port(asset: DiscoveredAsset, port: int, service: str, protocols: tupl
             controls=controls,
         )
 
-    reason = f"The group allows {service} (port {port}) from any address. "
-    if public is None:
-        severity, exposure = "high", "unknown"
-        reason += "We couldn't read which resources use it."
-    elif public > 0:
-        severity, exposure = "high", "likely"
-        reason += (
-            f"It is used by {public} network interface{'s' if public != 1 else ''} with a public"
-            " address. Route tables and network ACLs aren't checked, and could still block access."
-        )
-    elif attached:
-        severity, exposure = "medium", "potential"
-        reason += "Nothing that uses it has a public address, so it isn't reachable directly."
-    else:
-        severity, exposure = "low", "potential"
-        reason += "Nothing uses the group at the moment."
+    severity, exposure, reach = _reach(attached, public)
+    reason = f"The group allows {service} (port {port}) from any address. {reach}"
 
     # Only suggest a command when it exactly matches the single rule at fault
     cli = None
@@ -271,7 +302,97 @@ def sg_rdp(asset: DiscoveredAsset, _: Discovery) -> Result:
     return _admin_port(asset, 3389, "RDP", ("tcp", "udp"))
 
 
-# ---------------------------------------------------------------- EBS and RDS
+DATABASE_PORTS = {
+    1433: "SQL Server",
+    1521: "Oracle",
+    3306: "MySQL",
+    5432: "PostgreSQL",
+    6379: "Redis",
+    9200: "Elasticsearch",
+    11211: "Memcached",
+    27017: "MongoDB",
+}
+
+
+def sg_database(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    found, unreadable = [], False
+    for port, service in DATABASE_PORTS.items():
+        versions, _rules, hidden = open_to_world(c["inboundRules"], port, ("tcp",))
+        unreadable |= hidden
+        if versions:
+            found.append((port, service))
+    if not found:
+        if unreadable:
+            return Result(
+                "unknown",
+                "A rule uses a prefix list that couldn't be read.",
+                exposure="unknown",
+            )
+        return Result("pass", "No common database port is open to the internet.")
+    severity, exposure, reach = _reach(c["attachedResources"], c["publicResources"])
+    names = ", ".join(f"{service} ({port})" for port, service in found)
+    return Result(
+        "fail",
+        f"The group allows these database ports from any address: {names}. {reach}",
+        severity=severity,
+        exposure=exposure,
+        evidence={
+            "openPorts": [port for port, _service in found],
+            "attachedResources": c["attachedResources"],
+            "publicResources": c["publicResources"],
+        },
+    )
+
+
+def sg_default(asset: DiscoveredAsset, _: Discovery) -> Result:
+    """AWS creates one group called "default" in every VPC. It can't be deleted,
+    and anything started without choosing a group gets it."""
+    if asset.name != "default":
+        return Result("not_applicable", "This isn't a VPC's default security group.")
+    c = asset.configuration
+    inbound, outbound, attached = (
+        len(c["inboundRules"]),
+        c["outboundRuleCount"],
+        c["attachedResources"],
+    )
+    return _setting(
+        inbound == 0 and outbound == 0,
+        "The default group allows no traffic.",
+        "The VPC's default security group allows traffic, and is given to anything started without"
+        " a security group." + (" Nothing uses it at the moment." if attached == 0 else ""),
+        "informational" if attached == 0 else "medium",
+        "5.4",
+        {
+            "inboundRuleCount": inbound,
+            "outboundRuleCount": outbound,
+            "attachedResources": attached,
+        },
+    )
+
+
+# ---------------------------------------------------------------- EC2, EBS and RDS
+
+
+def ec2_imdsv2(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    evidence = {k: c[k] for k in ("imdsEnabled", "imdsV2Required", "iamRole")}
+    if not c["imdsEnabled"]:
+        return Result(
+            "pass", "The metadata service is off.", evidence=evidence, controls={"5.6": "pass"}
+        )
+    role = c["iamRole"]
+    return _setting(
+        c["imdsV2Required"],
+        "The metadata service only accepts IMDSv2.",
+        "The instance's metadata service still accepts IMDSv1 requests."
+        + (f" It hands out credentials for the role {role}." if role else ""),
+        "medium" if role else "low",
+        "5.6",
+        evidence,
+        f"aws ec2 modify-instance-metadata-options --instance-id {shlex.quote(asset.resource_id)}"
+        f" --http-tokens required --region {asset.region}",
+    )
 
 
 def ebs_encryption(asset: DiscoveredAsset, _: Discovery) -> Result:
@@ -352,6 +473,59 @@ def rds_public(asset: DiscoveredAsset, discovery: Discovery) -> Result:
     )
 
 
+def _rds_command(asset: DiscoveredAsset, option: str) -> str:
+    return (
+        f"aws rds modify-db-instance --db-instance-identifier {shlex.quote(asset.name)}"
+        f" {option} --region {asset.region}"
+    )
+
+
+def rds_minor_upgrades(asset: DiscoveredAsset, _: Discovery) -> Result:
+    value = asset.configuration["autoMinorVersionUpgrade"]
+    return _setting(
+        value,
+        "Minor versions are installed automatically.",
+        "Automatic minor version upgrades are off, so security fixes wait for someone to install"
+        " them.",
+        "low",
+        "2.3.2",
+        {"autoMinorVersionUpgrade": value},
+        _rds_command(asset, "--auto-minor-version-upgrade"),
+    )
+
+
+def rds_backups(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    if c["cluster"] or c["replicaOf"]:
+        where = f"cluster {c['cluster']}" if c["cluster"] else "database it copies"
+        return Result("not_applicable", f"Backups are set on the {where}.")
+    days = c["backupRetentionDays"]
+    return _setting(
+        None if days is None else days > 0,
+        "Automated backups are on.",
+        "Automated backups are off, so the database can't be restored to an earlier point.",
+        "medium",
+        evidence={"backupRetentionDays": days},
+        # Changing 0 to a number restarts the database, so leave the time to the customer
+    )
+
+
+def rds_deletion_protection(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    if c["cluster"]:
+        return Result(
+            "not_applicable", f"Deletion protection is set on the cluster {c['cluster']}."
+        )
+    return _setting(
+        c["deletionProtection"],
+        "Deletion protection is on.",
+        "Deletion protection is off, so one command or a mistaken change can delete the database.",
+        "low",
+        evidence={"deletionProtection": c["deletionProtection"]},
+        cli=_rds_command(asset, "--deletion-protection"),
+    )
+
+
 # ---------------------------------------------------------------- IAM
 
 
@@ -379,7 +553,214 @@ def iam_user_mfa(asset: DiscoveredAsset, _: Discovery) -> Result:
     )
 
 
+UNUSED_AFTER = timedelta(days=45)
+ROTATE_AFTER = timedelta(days=90)
+
+
+def _older_than(when: str, limit: timedelta, discovery: Discovery) -> bool:
+    return discovery.collected_at - datetime.fromisoformat(when) > limit
+
+
+def _active_keys(asset: DiscoveredAsset) -> list[dict[str, Any]] | None:
+    if _unread(asset, "access keys"):
+        return None
+    return [k for k in asset.configuration["accessKeys"] if k["active"]]
+
+
+def iam_unused_credentials(asset: DiscoveredAsset, discovery: Discovery) -> Result:
+    """A credential that was never used counts from the day it was created."""
+    c = asset.configuration
+    keys = _active_keys(asset)
+    unsure = c["consoleAccess"] is None or keys is None
+    unused = []
+    if c["consoleAccess"]:
+        since = c["passwordLastUsedAt"] or c["passwordCreatedAt"]
+        if since is None:
+            unsure = True
+        elif _older_than(since, UNUSED_AFTER, discovery):
+            unused.append("console password")
+    usage_unread = _unread(asset, "access key last used")
+    for key in keys or []:
+        if key["lastUsedAt"] is None and usage_unread:
+            unsure = True
+        elif _older_than(key["lastUsedAt"] or key["createdAt"], UNUSED_AFTER, discovery):
+            unused.append(f"access key {key['id']}")
+    if not unused and not unsure and not keys and not c["consoleAccess"]:
+        return Result("not_applicable", "The user has no password or active access key.")
+    return _setting(
+        False if unused else None if unsure else True,
+        "Every credential was used, or created, in the last 45 days.",
+        f"Not used for more than 45 days, but still active: {', '.join(unused)}.",
+        "medium",
+        "1.12",
+        {"unusedCredentials": unused},
+    )
+
+
+def iam_key_rotation(asset: DiscoveredAsset, discovery: Discovery) -> Result:
+    keys = _active_keys(asset)
+    if keys == []:
+        return Result("not_applicable", "The user has no active access key.")
+    old = [k for k in keys or [] if _older_than(k["createdAt"], ROTATE_AFTER, discovery)]
+    return _setting(
+        None if keys is None else not old,
+        "Every active access key is less than 90 days old.",
+        f"Active for more than 90 days: {', '.join(k['id'] for k in old)}.",
+        "medium",
+        "1.14",
+        {"oldAccessKeys": [{"id": k["id"], "createdAt": k["createdAt"]} for k in old]},
+    )
+
+
+def iam_one_active_key(asset: DiscoveredAsset, _: Discovery) -> Result:
+    keys = _active_keys(asset)
+    return _setting(
+        None if keys is None else len(keys) <= 1,
+        "The user has at most one active access key.",
+        "The user has two active access keys.",
+        "low",
+        "1.13",
+        {"activeAccessKeys": [k["id"] for k in keys or []]},
+    )
+
+
+def iam_direct_policies(asset: DiscoveredAsset, _: Discovery) -> Result:
+    policies = asset.configuration["policies"]
+    unread = _unread(asset, "attached policies") or _unread(asset, "inline policies")
+    return _setting(
+        False if policies else None if unread else True,
+        "The user only gets permissions through groups.",
+        f"Policies are attached directly to the user: {', '.join(policies)}.",
+        "low",
+        "1.15",
+        {"policies": policies},
+    )
+
+
+# ---------------------------------------------------------------- the account
+
+
+def root_mfa(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    evidence = {k: c[k] for k in ("rootPassword", "rootMfa")}
+    if c["rootPassword"] is False:
+        # AWS Organizations can remove the root password from member accounts
+        return Result(
+            "not_applicable", "The root user has no password, so nobody can sign in as root."
+        )
+    return _setting(
+        c["rootMfa"],
+        "The root user has MFA.",
+        "The root user can sign in with only a password. Root can do anything in the account, and"
+        " policies can't limit it.",
+        "critical",
+        "1.5",
+        evidence,
+    )
+
+
+def root_access_key(asset: DiscoveredAsset, _: Discovery) -> Result:
+    present = asset.configuration["rootAccessKeys"]
+    return _setting(
+        None if present is None else not present,
+        "The root user has no access keys.",
+        "The root user has an access key. Whoever holds it controls the whole account.",
+        "critical",
+        "1.4",
+        {"rootAccessKeys": present},
+    )
+
+
+def password_length(asset: DiscoveredAsset, _: Discovery) -> Result:
+    length = asset.configuration["passwordMinLength"]
+    return _setting(
+        None if length is None else length >= 14,
+        "Passwords must have at least 14 characters.",
+        f"IAM passwords can be as short as {length} characters.",
+        "medium",
+        "1.8",
+        {"passwordMinLength": length},
+    )
+
+
+def password_reuse(asset: DiscoveredAsset, _: Discovery) -> Result:
+    remembered = asset.configuration["passwordReusePrevention"]
+    return _setting(
+        None if remembered is None else remembered >= 24,
+        "The last 24 passwords can't be used again.",
+        f"IAM remembers only the last {remembered} passwords, so older ones can be reused."
+        if remembered
+        else "IAM users can reuse their old passwords.",
+        "low",
+        "1.9",
+        {"passwordReusePrevention": remembered},
+    )
+
+
+def ebs_default_encryption(asset: DiscoveredAsset, _: Discovery) -> Result:
+    regions = asset.configuration["ebsEncryptionByDefault"]
+    off = [r for r, on in regions.items() if on is False]
+    return _setting(
+        False if off else None if None in regions.values() or not regions else True,
+        "New EBS volumes are encrypted by default in every scanned region.",
+        f"New EBS volumes aren't encrypted by default in {len(off)} of {len(regions)} scanned"
+        " regions.",
+        "medium",
+        "2.2.1",
+        {"regionsWithoutDefaultEncryption": off},
+    )
+
+
 # ---------------------------------------------------------------- CloudTrail
+
+
+def trail_validation(asset: DiscoveredAsset, _: Discovery) -> Result:
+    value = asset.configuration["logFileValidation"]
+    return _setting(
+        value,
+        "Log file validation is on.",
+        "Log file validation is off, so you couldn't prove that logs weren't changed.",
+        "low",
+        "3.2",
+        {"logFileValidation": value},
+        f"aws cloudtrail update-trail --name {shlex.quote(asset.resource_id)}"
+        f" --enable-log-file-validation --region {asset.region}",
+    )
+
+
+def trail_kms(asset: DiscoveredAsset, _: Discovery) -> Result:
+    value = asset.configuration["kmsEncrypted"]
+    return _setting(
+        value,
+        "Logs are encrypted with a KMS key.",
+        "Logs aren't encrypted with your own KMS key, so access to the bucket is enough to read"
+        " them.",
+        "low",
+        "3.5",
+        {"kmsEncrypted": value},
+    )
+
+
+def trail_bucket_logging(asset: DiscoveredAsset, discovery: Discovery) -> Result:
+    name = asset.configuration["s3Bucket"]
+    bucket = next((b for b in discovery.of_type(BUCKET) if b.name == name), None)
+    if bucket is None:
+        return Result(
+            "unknown",
+            f"The log bucket {name} couldn't be read. It may belong to another account.",
+            evidence={"logBucket": name},
+            controls={"3.4": "unknown"},
+        )
+    value = bucket.configuration["accessLogging"]
+    return _setting(
+        value,
+        f"Access to the log bucket {name} is logged.",
+        f"Access to the log bucket {name} isn't logged, so you couldn't see who read or deleted"
+        " your audit logs.",
+        "low",
+        "3.4",
+        {"logBucket": name, "accessLogging": value},
+    )
 
 
 def cloudtrail_logging(_: DiscoveredAsset, discovery: Discovery) -> Result:

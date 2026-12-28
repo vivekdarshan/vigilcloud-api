@@ -33,7 +33,11 @@ def db_instances(session: AwsSession, region: str) -> Iterator[DiscoveredAsset]:
                 "publiclyAccessible": d.get("PubliclyAccessible"),
                 "storageEncrypted": d.get("StorageEncrypted"),
                 "multiAz": d.get("MultiAZ"),
-                "backupRetentionDays": d.get("BackupRetentionPeriod", 0),
+                "backupRetentionDays": d.get("BackupRetentionPeriod"),
+                "autoMinorVersionUpgrade": d.get("AutoMinorVersionUpgrade"),
+                # Aurora keeps backups and deletion protection on the cluster
+                "cluster": d.get("DBClusterIdentifier"),
+                "replicaOf": d.get("ReadReplicaSourceDBInstanceIdentifier"),
                 "deletionProtection": d.get("DeletionProtection"),
                 "port": d.get("Endpoint", {}).get("Port"),
                 "securityGroupIds": [
@@ -52,10 +56,10 @@ def iam_users(session: AwsSession, _account_id: str) -> Iterator[DiscoveredAsset
         def listed(operation: str, key: str, name: str = name) -> list[Any]:
             return list(pages(iam, operation, key, UserName=name))
 
-        console = reader.read(
+        login = reader.read(
             "console access",
-            lambda name=name: bool(iam.get_login_profile(UserName=name)),
-            absent={"NoSuchEntity": False},
+            lambda name=name: iam.get_login_profile(UserName=name)["LoginProfile"],
+            absent={"NoSuchEntity": {}},
         )
         # Includes authenticator apps, security keys and passkeys
         mfa = reader.read(
@@ -102,7 +106,9 @@ def iam_users(session: AwsSession, _account_id: str) -> Iterator[DiscoveredAsset
             scope_region="global",
             configuration={
                 "kind": "iam_user",
-                "consoleAccess": console,
+                "consoleAccess": None if login is None else bool(login),
+                "passwordCreatedAt": iso((login or {}).get("CreateDate")),
+                "passwordLastUsedAt": iso(u.get("PasswordLastUsed")),
                 "mfaEnabled": mfa,
                 "accessKeys": access_keys,
                 "lastActivityAt": max((a for a in activity if a), default=None),
@@ -227,8 +233,31 @@ def trails(session: AwsSession, regions: list[str]) -> Iterator[DiscoveredAsset]
         )
 
 
-def account(_session: AwsSession, account_id: str) -> Iterator[DiscoveredAsset]:
-    """Gives account-wide checks, like "is there a trail?", something to attach to."""
+def account(session: AwsSession, account_id: str, regions: list[str]) -> Iterator[DiscoveredAsset]:
+    """Account-wide settings. Also gives checks like "is there a trail?" something
+    to attach to."""
+    iam = session.client("iam")
+    reader = Reader()
+    summary = reader.read("account summary", lambda: iam.get_account_summary()["SummaryMap"])
+
+    def flag(name: str) -> bool | None:
+        value = (summary or {}).get(name)
+        return None if value is None else value > 0
+
+    password_policy = reader.read(
+        "password policy",
+        lambda: iam.get_account_password_policy()["PasswordPolicy"],
+        absent={"NoSuchEntity": {}},
+    )
+    ebs_default = {
+        region: reader.read(
+            f"EBS default encryption in {region}",
+            lambda region=region: session.client("ec2", region).get_ebs_encryption_by_default()[
+                "EbsEncryptionByDefault"
+            ],
+        )
+        for region in regions
+    }
     yield DiscoveredAsset(
         category="identity",
         resource_type=ACCOUNT,
@@ -236,5 +265,20 @@ def account(_session: AwsSession, account_id: str) -> Iterator[DiscoveredAsset]:
         name=f"AWS account {account_id}",
         region="global",
         scope_region="global",
-        configuration={"kind": "aws_account", "accountId": account_id},
+        configuration={
+            "kind": "aws_account",
+            "accountId": account_id,
+            "rootPassword": flag("AccountPasswordPresent"),
+            "rootMfa": flag("AccountMFAEnabled"),
+            "rootAccessKeys": flag("AccountAccessKeysPresent"),
+            # Without a policy, AWS asks for 8 characters and allows reuse
+            "passwordMinLength": None
+            if password_policy is None
+            else password_policy.get("MinimumPasswordLength", 8),
+            "passwordReusePrevention": None
+            if password_policy is None
+            else password_policy.get("PasswordReusePrevention", 0),
+            "ebsEncryptionByDefault": ebs_default,
+            "readErrors": reader.errors,
+        },
     )

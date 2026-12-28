@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 CheckStatus = Literal["pass", "fail", "not_applicable", "unknown"]
@@ -54,6 +55,8 @@ class Discovery:
     regions: list[str]
     assets: list[DiscoveredAsset] = field(default_factory=list)
     scopes: list[ScopeResult] = field(default_factory=list)
+    # "Now" for checks about age, so the same discovery always gives the same result
+    collected_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def find(self, resource_type: str, region: str, resource_id: str) -> DiscoveredAsset | None:
         if not hasattr(self, "_index"):

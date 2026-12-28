@@ -85,6 +85,8 @@ def _missing_permissions(session: AwsSession, account_id: str) -> list[str]:
             MaxRecords=20
         ),
         "iam:ListUsers": lambda: session.client("iam").list_users(MaxItems=1),
+        # Added later than the rest, so it also finds roles made from an old template
+        "iam:GetAccountSummary": lambda: session.client("iam").get_account_summary(),
         "cloudtrail:DescribeTrails": lambda: session.client("cloudtrail").describe_trails(),
     }
     missing = []

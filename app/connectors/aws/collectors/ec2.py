@@ -38,6 +38,7 @@ def instances(session: AwsSession, region: str) -> Iterator[DiscoveredAsset]:
                     "imdsV2Required": i.get("MetadataOptions", {}).get("HttpTokens") == "required"
                     if "MetadataOptions" in i
                     else None,
+                    "imdsEnabled": i.get("MetadataOptions", {}).get("HttpEndpoint") != "disabled",
                     "launchedAt": iso(i.get("LaunchTime")),
                 },
             )
@@ -157,6 +158,7 @@ def security_groups(session: AwsSession, region: str) -> Iterator[DiscoveredAsse
                 "vpcId": g.get("VpcId"),
                 "description": g.get("Description", ""),
                 "inboundRules": rules,
+                "outboundRuleCount": len(g.get("IpPermissionsEgress", [])),
                 "attachedResources": attached.get(g["GroupId"], 0) if known else None,
                 "publicResources": public.get(g["GroupId"], 0) if known else None,
                 "readErrors": reader.errors,

@@ -10,11 +10,14 @@ from app.scanning.types import TRAIL, Result
 from tests.helpers import (
     OFF,
     ON,
+    access_key,
     account,
     bucket,
     database,
+    days_ago,
     discovery,
     group,
+    instance,
     rule,
     trail,
     user,
@@ -31,9 +34,9 @@ def outcome(result: Result):
     return (result.status, result.severity if result.status == "fail" else None, result.exposure)
 
 
-def test_there_are_ten_checks():
-    assert len(RULES) == 10
-    assert len({r.id for r in RULES}) == 10
+def test_every_check_has_an_id_and_guidance():
+    assert len(RULES) == 28
+    assert len({r.id for r in RULES}) == len(RULES)
     assert all(r.fix_steps and r.fix_summary and r.why_it_matters for r in RULES)
 
 
@@ -288,6 +291,182 @@ MANAGEMENT = {"Field": "eventCategory", "Equals": ["Management"]}
 )
 def test_management_event_selectors(selectors, expected):
     assert management_events(selectors) == expected
+
+
+def unread(*names):
+    return {"readErrors": [f"{name}: AccessDenied" for name in names]}
+
+
+OPEN_DB = rule("0.0.0.0/0", 5432)
+OLD_KEY = access_key(created=100, used=1)
+UNUSED_KEY = access_key(created=60, used=None)
+
+
+@pytest.mark.parametrize(
+    ("check", "found", "status", "severity"),
+    [
+        (ev.sg_database, group(OPEN_DB, public=1), "fail", "high"),
+        (ev.sg_database, group(OPEN_DB, public=0), "fail", "medium"),
+        (ev.sg_database, group(OPEN_DB, attached=0), "fail", "low"),
+        (ev.sg_database, group(rule("::/0", None, protocol="all"), public=1), "fail", "high"),
+        (ev.sg_database, group(rule("10.0.0.0/8", 5432)), "pass", None),
+        (ev.sg_database, group(rule("0.0.0.0/0", 443), public=1), "pass", None),
+        (ev.sg_database, group(rule("pl-1", 3306, cidrs=None)), "unknown", None),
+        (ev.sg_default, group(group_id="web"), "not_applicable", None),
+        (ev.sg_default, group(group_id="default", attached=2), "fail", "medium"),
+        (ev.sg_default, group(group_id="default", attached=0), "fail", "informational"),
+        # Not knowing what uses it must not play it down
+        (ev.sg_default, group(group_id="default", attached=None), "fail", "medium"),
+        (ev.ec2_imdsv2, instance(), "pass", None),
+        (ev.ec2_imdsv2, instance(imdsV2Required=False), "fail", "low"),
+        (ev.ec2_imdsv2, instance(imdsV2Required=False, iamRole="app"), "fail", "medium"),
+        (ev.ec2_imdsv2, instance(imdsV2Required=False, imdsEnabled=False), "pass", None),
+        (ev.ec2_imdsv2, instance(imdsV2Required=None), "unknown", None),
+        (ev.rds_minor_upgrades, database(), "pass", None),
+        (ev.rds_minor_upgrades, database(autoMinorVersionUpgrade=False), "fail", "low"),
+        (ev.rds_minor_upgrades, database(autoMinorVersionUpgrade=None), "unknown", None),
+        (ev.rds_backups, database(), "pass", None),
+        (ev.rds_backups, database(backupRetentionDays=0), "fail", "medium"),
+        (ev.rds_backups, database(backupRetentionDays=None), "unknown", None),
+        (ev.rds_backups, database(backupRetentionDays=0, replicaOf="db"), "not_applicable", None),
+        (ev.rds_deletion_protection, database(), "pass", None),
+        (ev.rds_deletion_protection, database(deletionProtection=False), "fail", "low"),
+        (
+            ev.rds_deletion_protection,
+            database(deletionProtection=False, cluster="c"),
+            "not_applicable",
+            None,
+        ),
+        (ev.root_mfa, account(), "pass", None),
+        (ev.root_mfa, account(rootMfa=False), "fail", "critical"),
+        # An older response doesn't say whether there is a password
+        (ev.root_mfa, account(rootMfa=False, rootPassword=None), "fail", "critical"),
+        (ev.root_mfa, account(rootMfa=False, rootPassword=False), "not_applicable", None),
+        (ev.root_mfa, account(rootMfa=None, rootPassword=None), "unknown", None),
+        (ev.root_access_key, account(), "pass", None),
+        (ev.root_access_key, account(rootAccessKeys=True), "fail", "critical"),
+        (ev.root_access_key, account(rootAccessKeys=None), "unknown", None),
+        (ev.password_length, account(), "pass", None),
+        (ev.password_length, account(passwordMinLength=13), "fail", "medium"),
+        (ev.password_length, account(passwordMinLength=None), "unknown", None),
+        (ev.password_reuse, account(), "pass", None),
+        (ev.password_reuse, account(passwordReusePrevention=0), "fail", "low"),
+        (ev.password_reuse, account(passwordReusePrevention=23), "fail", "low"),
+        (ev.password_reuse, account(passwordReusePrevention=None), "unknown", None),
+        (ev.ebs_default_encryption, account(), "pass", None),
+        (
+            ev.ebs_default_encryption,
+            account(ebsEncryptionByDefault={"a": True, "b": False, "c": None}),
+            "fail",
+            "medium",
+        ),
+        (
+            ev.ebs_default_encryption,
+            account(ebsEncryptionByDefault={"a": True, "c": None}),
+            "unknown",
+            None,
+        ),
+        (ev.iam_unused_credentials, user(), "pass", None),
+        (ev.iam_unused_credentials, user(consoleAccess=False), "not_applicable", None),
+        (ev.iam_unused_credentials, user(passwordLastUsedAt=days_ago(46)), "fail", "medium"),
+        # Never used: counts from the day it was created
+        (
+            ev.iam_unused_credentials,
+            user(passwordLastUsedAt=None, passwordCreatedAt=days_ago(46)),
+            "fail",
+            "medium",
+        ),
+        (
+            ev.iam_unused_credentials,
+            user(passwordLastUsedAt=None, passwordCreatedAt=days_ago(3)),
+            "pass",
+            None,
+        ),
+        (ev.iam_unused_credentials, user(accessKeys=[UNUSED_KEY]), "fail", "medium"),
+        (
+            ev.iam_unused_credentials,
+            user(accessKeys=[access_key(60, None, active=False)]),
+            "pass",
+            None,
+        ),
+        # "Couldn't read when it was used" isn't "never used"
+        (
+            ev.iam_unused_credentials,
+            user(accessKeys=[UNUSED_KEY], **unread("access key last used")),
+            "unknown",
+            None,
+        ),
+        (ev.iam_unused_credentials, user(**unread("access keys")), "unknown", None),
+        (ev.iam_unused_credentials, user(consoleAccess=None), "unknown", None),
+        (ev.iam_key_rotation, user(), "not_applicable", None),
+        (ev.iam_key_rotation, user(accessKeys=[access_key(89)]), "pass", None),
+        (ev.iam_key_rotation, user(accessKeys=[OLD_KEY]), "fail", "medium"),
+        (
+            ev.iam_key_rotation,
+            user(accessKeys=[access_key(100, active=False)]),
+            "not_applicable",
+            None,
+        ),
+        (ev.iam_key_rotation, user(**unread("access keys")), "unknown", None),
+        (ev.iam_one_active_key, user(accessKeys=[access_key(1)]), "pass", None),
+        (ev.iam_one_active_key, user(accessKeys=[access_key(1), access_key(2)]), "fail", "low"),
+        (
+            ev.iam_one_active_key,
+            user(accessKeys=[access_key(1), access_key(2, active=False)]),
+            "pass",
+            None,
+        ),
+        (ev.iam_one_active_key, user(**unread("access keys")), "unknown", None),
+        (ev.iam_direct_policies, user(), "pass", None),
+        (ev.iam_direct_policies, user(policies=["Admin"]), "fail", "low"),
+        (ev.iam_direct_policies, user(**unread("inline policies")), "unknown", None),
+        (ev.trail_validation, trail(), "pass", None),
+        (ev.trail_validation, trail(logFileValidation=False), "fail", "low"),
+        (ev.trail_kms, trail(), "pass", None),
+        (ev.trail_kms, trail(kmsEncrypted=False), "fail", "low"),
+    ],
+)
+def test_the_simpler_checks(check, found, status, severity):
+    result = check(found, discovery(found))
+    assert (result.status, result.severity if status == "fail" else None) == (status, severity)
+    # A control is only reported as passed or failed when the check decided
+    if status in ("pass", "fail", "unknown"):
+        assert set(result.controls.values()) <= {status}
+
+
+@pytest.mark.parametrize(
+    ("buckets", "status"),
+    [
+        ([bucket()], "pass"),
+        ([bucket(accessLogging=False)], "fail"),
+        ([bucket(accessLogging=None)], "unknown"),
+        ([bucket("other", accessLogging=False)], "unknown"),  # in another account
+    ],
+)
+def test_the_trail_buckets_access_logging(buckets, status):
+    result = ev.trail_bucket_logging(trail(), discovery(trail(), *buckets))
+    assert (result.status, result.controls) == (status, {"3.4": status})
+
+
+def test_checks_only_use_controls_they_declare():
+    found = discovery(
+        bucket(),
+        group(OPEN_DB),
+        database(),
+        user(accessKeys=[OLD_KEY]),
+        volume(False),
+        trail(),
+        account(),
+        instance(),
+    )
+    for _, checked, result in evaluate(found):
+        assert result.reason != "This check couldn't be completed.", checked.id
+        assert set(result.controls) <= set(checked.controls), checked.id
+
+
+def test_an_unreadable_setting_does_not_change_exposure():
+    result = ev.rds_minor_upgrades(database(autoMinorVersionUpgrade=None), EMPTY)
+    assert (result.status, result.exposure) == ("unknown", "none")
 
 
 def test_a_crash_in_a_rule_counts_as_unknown():
