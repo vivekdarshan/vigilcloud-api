@@ -1,6 +1,11 @@
 # vigilcloud-api
 
-FastAPI backend and scan worker. Set up the database project first.
+FastAPI backend and scan worker for VigilCloud, a cloud security posture
+management product.
+
+[Getting started](docs/getting-started.md) · [Architecture](docs/architecture.md) · [Deployment](docs/deployment.md) · [Roadmap](docs/roadmap.md)
+
+Set up the database project first.
 
 ```
 app/core/         database sessions, security, errors, audit

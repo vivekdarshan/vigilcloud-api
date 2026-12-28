@@ -1,0 +1,21 @@
+# Roadmap
+
+## Phase 1: core CSPM
+
+- [x] Database schema, tenant isolation, migrations, seeds
+- [x] Sign-up, sign-in, roles
+- [x] AWS connection, discovery and normalized inventory
+- [x] Dashboard, cloud accounts and asset screens
+- [x] Findings list, details and triage
+- [x] Scan engine with 28 AWS checks
+- [ ] First scan of a real AWS account (only simulated AWS so far)
+- [ ] Compliance, alerts, members and audit log screens (their APIs exist)
+- [ ] More checks, towards 100-150, and reports
+- [ ] Azure connector, then Google Cloud
+
+## Later
+
+2. **Security intelligence:** risk scoring, attack paths, identity analysis
+3. **AI:** copilot, explanations, semantic search over `intelligence`
+4. **Automation:** approved remediation, ticketing and chat integrations
+5. **Commercial readiness:** billing, SSO, MFA, observability, load tests
