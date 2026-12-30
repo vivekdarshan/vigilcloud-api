@@ -8,12 +8,17 @@ from app.scanning.types import (
     ACCOUNT,
     BUCKET,
     DB_INSTANCE,
+    FILE_SYSTEM,
+    IAM_POLICY,
     IAM_ROLE,
     IAM_USER,
     INSTANCE,
+    KMS_KEY,
+    NETWORK_ACL,
     SECURITY_GROUP,
     TRAIL,
     VOLUME,
+    VPC,
 )
 
 NORMALIZED_TYPES: dict[str, str] = {
@@ -26,4 +31,9 @@ NORMALIZED_TYPES: dict[str, str] = {
     IAM_ROLE: "identity.role",
     ACCOUNT: "identity.account",
     TRAIL: "logging.audit_trail",
+    IAM_POLICY: "identity.policy",
+    KMS_KEY: "identity.encryption_key",
+    FILE_SYSTEM: "storage.file_system",
+    VPC: "network.vpc",
+    NETWORK_ACL: "network.acl",
 }

@@ -13,11 +13,16 @@ from app.scanning.types import (
     ACCOUNT,
     BUCKET,
     DB_INSTANCE,
+    FILE_SYSTEM,
+    IAM_POLICY,
     IAM_USER,
     INSTANCE,
+    KMS_KEY,
+    NETWORK_ACL,
     SECURITY_GROUP,
     TRAIL,
     VOLUME,
+    VPC,
     DiscoveredAsset,
     Discovery,
     ScopeResult,
@@ -35,7 +40,7 @@ OFF = dict.fromkeys(ON, False)
 
 
 def asset(resource_type: str, resource_id: str, config: dict[str, Any], region: str = REGION):
-    is_global = resource_type in (BUCKET, IAM_USER, TRAIL, ACCOUNT)
+    is_global = resource_type in (BUCKET, IAM_USER, IAM_POLICY, TRAIL, ACCOUNT)
     return DiscoveredAsset(
         category="storage",
         resource_type=resource_type,
@@ -53,6 +58,7 @@ def bucket(name: str = "data", **config) -> DiscoveredAsset:
         name,
         {
             "publicPolicy": False,
+            "httpDenied": True,
             "publicAcl": False,
             "aclsDisabled": True,
             "effectiveBlock": ON,
@@ -162,6 +168,7 @@ def trail(name: str = "main", **config) -> DiscoveredAsset:
             "isLogging": True,
             "deliveryError": None,
             "managementEvents": "all",
+            "s3ObjectEvents": "all",
             "logFileValidation": True,
             "kmsEncrypted": True,
             "s3Bucket": "data",
@@ -181,9 +188,49 @@ def account(**config) -> DiscoveredAsset:
             "passwordMinLength": 14,
             "passwordReusePrevention": 24,
             "ebsEncryptionByDefault": {REGION: True},
+            "rootVirtualMfa": False,
+            "supportRoles": ["support"],
+            "serverCertificates": [],
+            "accessAnalyzer": {REGION: True},
+            "configRecording": {REGION: True},
+            "securityHub": {REGION: True},
             **config,
         },
     )
+
+
+def acl_rule(number: int, allow: bool, source="0.0.0.0/0", port=None, protocol="all"):
+    return {
+        "number": number,
+        "allow": allow,
+        "protocol": protocol,
+        "fromPort": port,
+        "toPort": port,
+        "source": source,
+    }
+
+
+def network_acl(*rules, subnets: int = 1) -> DiscoveredAsset:
+    config = {"isDefault": False, "subnetCount": subnets, "inboundRules": list(rules)}
+    return asset(NETWORK_ACL, "acl-1", config)
+
+
+def vpc(**config) -> DiscoveredAsset:
+    return asset(VPC, "vpc-1", {"isDefault": False, "flowLogs": True, **config})
+
+
+def kms_key(**config) -> DiscoveredAsset:
+    defaults = {"state": "Enabled", "rotatable": True, "rotationEnabled": True}
+    return asset(KMS_KEY, "arn:aws:kms:us-east-1:123456789012:key/1", {**defaults, **config})
+
+
+def file_system(encrypted: bool | None = True) -> DiscoveredAsset:
+    return asset(FILE_SYSTEM, "fs-1", {"encrypted": encrypted})
+
+
+def policy(**config) -> DiscoveredAsset:
+    defaults = {"awsManaged": False, "attachmentCount": 1, "allowsEverything": False}
+    return asset(IAM_POLICY, "admin", {**defaults, **config})
 
 
 ALL_SCOPES = [
@@ -194,6 +241,11 @@ ALL_SCOPES = [
     (SECURITY_GROUP, REGION),
     (VOLUME, REGION),
     (DB_INSTANCE, REGION),
+    (IAM_POLICY, "global"),
+    (VPC, REGION),
+    (NETWORK_ACL, REGION),
+    (KMS_KEY, REGION),
+    (FILE_SYSTEM, REGION),
 ]
 
 

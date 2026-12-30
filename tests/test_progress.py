@@ -56,9 +56,9 @@ def test_discovery_and_evaluation_report_their_progress(aws):  # noqa: F811
     reporter = ProgressReporter(states.append, min_interval=0)
     found = discover(aws, ACCOUNT_ID, ["us-east-1", "eu-west-1"], reporter)
 
-    # 4 global lists + trails + 4 regional lists in each of 2 regions
-    assert reporter.state["scopesTotal"] == 13
-    assert reporter.state["scopesDone"] == 13
+    # 5 global lists + trails + 8 regional lists in each of 2 regions
+    assert reporter.state["scopesTotal"] == 22
+    assert reporter.state["scopesDone"] == 22
     assert reporter.state["resources"] == len(found.assets)
     done = [s["scopesDone"] for s in states if s["phase"] == "discovering"]
     assert done == sorted(done)
@@ -146,7 +146,7 @@ def test_a_finished_scan_keeps_its_counts(account):
     progress = body["progress"]
     assert (progress["phase"], progress["percent"]) == ("finished", 100)
     assert progress["resourcesDiscovered"] == body["assetsScanned"] == 3
-    assert progress["checksEvaluated"] == progress["checksTotal"] == 12
+    assert progress["checksEvaluated"] == progress["checksTotal"] == 13
     # Public bucket, open SSH and a console user without MFA
     assert progress["findingsDetected"] == 3
     assert account.get("/scans", params={"active": "true"}).json()["total"] == 0

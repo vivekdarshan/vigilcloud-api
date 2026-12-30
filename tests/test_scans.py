@@ -453,13 +453,15 @@ def test_compliance_only_passes_controls_it_checked(env):
     assert result["2.3.1"] == "pass"  # listed in full, and there are no databases
     assert result["1.1"] == "manual"
     # No check covers these, so finding nothing proves nothing
-    for control in ("1.6", "2.4.1", "3.7", "4.1", "5.6"):
+    for control in ("4.1", "4.2", "4.15", "5.6"):
         assert result[control] == "not_assessed"
     passed = {control for control, status in result.items() if status == "pass"}
     assert passed == {
-        *("1.4", "1.5", "1.8", "1.9", "1.10", "1.12", "1.13", "1.14", "1.15"),
-        *("2.1.4", "2.2.1", "2.3.1", "2.3.2", "2.3.3"),
-        *("3.1", "3.2", "3.4", "3.5", "5.3", "5.4"),
+        *("1.4", "1.5", "1.6", "1.8", "1.9", "1.10", "1.12", "1.13", "1.14", "1.15"),
+        *("1.16", "1.17", "1.19", "1.20"),
+        *("2.1.1", "2.1.4", "2.2.1", "2.3.1", "2.3.2", "2.3.3", "2.4.1"),
+        *("3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9"),
+        *("4.16", "5.1", "5.3", "5.4"),
     }
 
 

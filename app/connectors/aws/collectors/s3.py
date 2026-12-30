@@ -89,6 +89,36 @@ def _encryption(response: dict[str, Any]) -> str:
     return "SSE-S3" if "AES256" in algorithms else "none"
 
 
+def denies_http(policy: str, bucket: str) -> bool:
+    """Whether a bucket policy refuses everyone's unencrypted requests for objects."""
+
+    def as_list(value: Any) -> list[Any]:
+        return value if isinstance(value, list) else [value]
+
+    objects = {"*", "arn:aws:s3:::*", f"arn:aws:s3:::{bucket}*", f"arn:aws:s3:::{bucket}/*"}
+    for statement in as_list(json.loads(policy).get("Statement", [])):
+        principal = statement.get("Principal")
+        if isinstance(principal, dict):
+            principal = principal.get("AWS")
+        condition = statement.get("Condition", {})
+        # Any further condition would let some HTTP requests through
+        only_http = len(condition) == 1 and any(
+            operator in ("Bool", "BoolIfExists")
+            and [k.lower() for k in keys] == ["aws:securetransport"]
+            and [str(v).lower() for v in as_list(next(iter(keys.values())))] == ["false"]
+            for operator, keys in condition.items()
+        )
+        if (
+            statement.get("Effect") == "Deny"
+            and "*" in as_list(principal)
+            and {"*", "s3:*"} & set(as_list(statement.get("Action")))
+            and objects & set(as_list(statement.get("Resource")))
+            and only_http
+        ):
+            return True
+    return False
+
+
 def buckets(session: AwsSession, account_id: str) -> Iterator[DiscoveredAsset]:
     home = session.client("s3")
     shared = Reader()
@@ -129,6 +159,12 @@ def buckets(session: AwsSession, account_id: str) -> Iterator[DiscoveredAsset]:
         public_policy = reader.read(
             "policy status",
             lambda call=call: bool(call("get_bucket_policy_status")["PolicyStatus"]["IsPublic"]),
+            absent={"NoSuchBucketPolicy": False},
+        )
+        # Only the answer is kept, not the policy
+        http_denied = reader.read(
+            "bucket policy",
+            lambda call=call, name=name: denies_http(call("get_bucket_policy")["Policy"], name),
             absent={"NoSuchBucketPolicy": False},
         )
         acls_disabled = reader.read(
@@ -185,6 +221,7 @@ def buckets(session: AwsSession, account_id: str) -> Iterator[DiscoveredAsset]:
                 "kind": "s3_bucket",
                 "blockPublicAccess": fully_blocked,
                 "publicPolicy": public_policy,
+                "httpDenied": http_denied,
                 "encryption": encryption,
                 "versioning": versioning,
                 "accessLogging": logging,
