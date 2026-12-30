@@ -1,8 +1,15 @@
 """Each check, including the difference between exposed and possibly exposed."""
 
+import json
+
 import pytest
 
-from app.connectors.aws.collectors.other import management_events
+from app.connectors.aws.collectors.other import (
+    allows_everything,
+    management_events,
+    s3_object_events,
+)
+from app.connectors.aws.collectors.s3 import denies_http
 from app.scanning.engine import asset_exposure, evaluate
 from app.scanning.rules import RULES
 from app.scanning.rules import evaluate as ev
@@ -12,16 +19,22 @@ from tests.helpers import (
     ON,
     access_key,
     account,
+    acl_rule,
     bucket,
     database,
     days_ago,
     discovery,
+    file_system,
     group,
     instance,
+    kms_key,
+    network_acl,
+    policy,
     rule,
     trail,
     user,
     volume,
+    vpc,
 )
 
 NO_ORG = {"member": False, "blockPublicAccess": False, "errors": []}
@@ -35,7 +48,7 @@ def outcome(result: Result):
 
 
 def test_every_check_has_an_id_and_guidance():
-    assert len(RULES) == 28
+    assert len(RULES) == 42
     assert len({r.id for r in RULES}) == len(RULES)
     assert all(r.fix_steps and r.fix_summary and r.why_it_matters for r in RULES)
 
@@ -293,6 +306,10 @@ def test_management_event_selectors(selectors, expected):
     assert management_events(selectors) == expected
 
 
+GOOD_CERT = {"name": "good", "expiresAt": days_ago(-30)}
+OLD_CERT = {"name": "old", "expiresAt": days_ago(1)}
+
+
 def unread(*names):
     return {"readErrors": [f"{name}: AccessDenied" for name in names]}
 
@@ -424,6 +441,52 @@ UNUSED_KEY = access_key(created=60, used=None)
         (ev.trail_validation, trail(logFileValidation=False), "fail", "low"),
         (ev.trail_kms, trail(), "pass", None),
         (ev.trail_kms, trail(kmsEncrypted=False), "fail", "low"),
+        (ev.s3_https_only, bucket(), "pass", None),
+        (ev.s3_https_only, bucket(httpDenied=False), "fail", "low"),
+        (ev.s3_https_only, bucket(httpDenied=None), "unknown", None),
+        (ev.vpc_flow_logs, vpc(), "pass", None),
+        (ev.vpc_flow_logs, vpc(flowLogs=False), "fail", "medium"),
+        (ev.vpc_flow_logs, vpc(flowLogs=False, isDefault=True), "fail", "low"),
+        (ev.vpc_flow_logs, vpc(flowLogs=None), "unknown", None),
+        (ev.kms_rotation, kms_key(), "pass", None),
+        (ev.kms_rotation, kms_key(rotationEnabled=False), "fail", "low"),
+        (ev.kms_rotation, kms_key(rotationEnabled=None), "unknown", None),
+        (ev.kms_rotation, kms_key(state="PendingDeletion"), "not_applicable", None),
+        (ev.kms_rotation, kms_key(rotatable=False), "not_applicable", None),
+        # The key's own policy can stop us reading anything about it
+        (
+            ev.kms_rotation,
+            kms_key(state=None, rotatable=None, rotationEnabled=None),
+            "unknown",
+            None,
+        ),
+        (ev.efs_encryption, file_system(), "pass", None),
+        (ev.efs_encryption, file_system(False), "fail", "medium"),
+        (ev.iam_admin_policy, policy(), "pass", None),
+        (ev.iam_admin_policy, policy(allowsEverything=True), "fail", "medium"),
+        (ev.iam_admin_policy, policy(allowsEverything=None), "unknown", None),
+        (ev.root_hardware_mfa, account(), "pass", None),
+        (ev.root_hardware_mfa, account(rootVirtualMfa=True), "fail", "low"),
+        (ev.root_hardware_mfa, account(rootMfa=False), "fail", "low"),
+        (ev.root_hardware_mfa, account(rootVirtualMfa=None), "unknown", None),
+        (ev.root_hardware_mfa, account(rootPassword=False), "not_applicable", None),
+        (ev.support_role, account(), "pass", None),
+        (ev.support_role, account(supportRoles=[]), "fail", "low"),
+        (ev.support_role, account(supportRoles=None), "unknown", None),
+        (ev.expired_certificates, account(), "pass", None),
+        (ev.expired_certificates, account(serverCertificates=[GOOD_CERT]), "pass", None),
+        (
+            ev.expired_certificates,
+            account(serverCertificates=[GOOD_CERT, OLD_CERT]),
+            "fail",
+            "low",
+        ),
+        (ev.expired_certificates, account(serverCertificates=None), "unknown", None),
+        (ev.access_analyzer, account(), "pass", None),
+        (ev.access_analyzer, account(accessAnalyzer={"a": True, "b": False}), "fail", "low"),
+        (ev.access_analyzer, account(accessAnalyzer={"a": True, "b": None}), "unknown", None),
+        (ev.config_recording, account(configRecording={"a": False}), "fail", "medium"),
+        (ev.security_hub, account(securityHub={"a": False}), "fail", "low"),
     ],
 )
 def test_the_simpler_checks(check, found, status, severity):
@@ -448,6 +511,163 @@ def test_the_trail_buckets_access_logging(buckets, status):
     assert (result.status, result.controls) == (status, {"3.4": status})
 
 
+ALLOW_ALL = acl_rule(100, True)
+
+
+@pytest.mark.parametrize(
+    ("rules", "status", "control"),
+    [
+        ([], "pass", "pass"),
+        ([ALLOW_ALL], "fail", "fail"),
+        # The lowest number wins
+        ([ALLOW_ALL, acl_rule(50, False)], "pass", "pass"),
+        ([ALLOW_ALL, acl_rule(150, False)], "fail", "fail"),
+        # Denying SSH alone leaves RDP open
+        ([ALLOW_ALL, acl_rule(50, False, port=22, protocol="tcp")], "fail", "fail"),
+        (
+            [
+                ALLOW_ALL,
+                acl_rule(50, False, port=22, protocol="tcp"),
+                acl_rule(51, False, port=3389, protocol="tcp"),
+            ],
+            "fail",  # RDP over UDP
+            "fail",
+        ),
+        (
+            [
+                ALLOW_ALL,
+                acl_rule(50, False, port=22, protocol="tcp"),
+                acl_rule(51, False, port=3389, protocol="tcp"),
+                acl_rule(52, False, port=3389, protocol="udp"),
+            ],
+            "pass",
+            "pass",
+        ),
+        ([acl_rule(100, True, "10.0.0.0/8")], "pass", "pass"),
+        ([acl_rule(100, True, port=443, protocol="tcp")], "pass", "pass"),
+        ([acl_rule(1, True, "0.0.0.0/1"), acl_rule(2, True, "128.0.0.0/1")], "fail", "fail"),
+        ([acl_rule(100, True, "::/0")], "fail", "pass"),  # the control is about IPv4
+    ],
+)
+def test_network_acls(rules, status, control):
+    result = ev.network_acl_admin_ports(network_acl(*rules), EMPTY)
+    assert (result.status, result.controls) == (status, {"5.1": control})
+
+
+def test_an_unused_network_acl_matters_less():
+    used, unused = (
+        ev.network_acl_admin_ports(network_acl(ALLOW_ALL, subnets=n), EMPTY) for n in (1, 0)
+    )
+    assert (used.severity, unused.severity) == ("low", "informational")
+
+
+@pytest.mark.parametrize(
+    ("trails", "failed", "write", "read"),
+    [
+        ([trail()], (), "pass", "pass"),
+        ([trail(s3ObjectEvents="write_only")], (), "pass", "fail"),
+        ([trail(s3ObjectEvents="read_only")], (), "fail", "pass"),
+        ([trail(s3ObjectEvents="none")], (), "fail", "fail"),
+        ([trail(multiRegion=False)], (), "fail", "fail"),
+        ([trail(isLogging=False)], (), "fail", "fail"),
+        ([trail(s3ObjectEvents=None)], (), "unknown", "unknown"),
+        ([], (), "fail", "fail"),
+        ([], ((TRAIL, "global"),), "unknown", "unknown"),
+    ],
+)
+def test_s3_object_logging(trails, failed, write, read):
+    found = discovery(account(), *trails, failed=failed)
+    results = ev.s3_write_logging(account(), found), ev.s3_read_logging(account(), found)
+    assert [r.status for r in results] == [write, read]
+
+
+def _data(values, kind="All"):
+    resources = [{"Type": "AWS::S3::Object", "Values": values}]
+    return {"EventSelectors": [{"ReadWriteType": kind, "DataResources": resources}]}
+
+
+S3_DATA = [
+    {"Field": "eventCategory", "Equals": ["Data"]},
+    {"Field": "resources.type", "Equals": ["AWS::S3::Object"]},
+]
+
+
+@pytest.mark.parametrize(
+    ("selectors", "expected"),
+    [
+        ({}, "none"),
+        (_data(["arn:aws:s3"]), "all"),
+        (_data(["arn:aws:s3:::"], "WriteOnly"), "write_only"),
+        (_data(["arn:aws:s3:::one-bucket/"]), "none"),
+        (_advanced(*S3_DATA), "all"),
+        (_advanced(*S3_DATA, {"Field": "readOnly", "Equals": ["true"]}), "read_only"),
+        (
+            _advanced(
+                *S3_DATA, {"Field": "resources.ARN", "StartsWith": ["arn:aws:s3:::one-bucket/"]}
+            ),
+            "none",
+        ),
+        (_advanced({"Field": "eventCategory", "Equals": ["Management"]}), "none"),
+    ],
+)
+def test_s3_object_event_selectors(selectors, expected):
+    assert s3_object_events(selectors) == expected
+
+
+HTTPS_ONLY = {
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": "s3:*",
+    "Resource": ["arn:aws:s3:::data", "arn:aws:s3:::data/*"],
+    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, True),
+        ({"Principal": {"AWS": "*"}, "Action": ["s3:*"]}, True),
+        ({"Condition": {"Bool": {"AWS:securetransport": ["false"]}}}, True),
+        ({"Effect": "Allow"}, False),
+        ({"Principal": {"AWS": "arn:aws:iam::123456789012:root"}}, False),
+        ({"Action": "s3:PutObject"}, False),
+        ({"Resource": "arn:aws:s3:::data"}, False),  # the bucket, not its objects
+        ({"Resource": "arn:aws:s3:::data/private/*"}, False),
+        ({"Condition": {"Bool": {"aws:SecureTransport": "true"}}}, False),
+        (
+            {
+                "Condition": {
+                    "Bool": {"aws:SecureTransport": "false"},
+                    "StringEquals": {"aws:PrincipalOrgID": "o-1"},
+                }
+            },
+            False,
+        ),
+        ({"Condition": {}}, False),
+    ],
+)
+def test_a_policy_that_denies_http(changes, expected):
+    document = {"Statement": [{**HTTPS_ONLY, **changes}]}
+    assert denies_http(json.dumps(document), "data") is expected
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ({"Effect": "Allow", "Action": "*", "Resource": "*"}, True),
+        ({"Effect": "Allow", "Action": ["s3:Get*", "*:*"], "Resource": ["*"]}, True),
+        ({"Effect": "Deny", "Action": "*", "Resource": "*"}, False),
+        ({"Effect": "Allow", "Action": "s3:*", "Resource": "*"}, False),
+        ({"Effect": "Allow", "Action": "*", "Resource": "arn:aws:s3:::data"}, False),
+        ({"Effect": "Allow", "NotAction": "iam:*", "Resource": "*"}, False),
+    ],
+)
+def test_a_policy_that_allows_everything(statement, expected):
+    assert allows_everything({"Statement": statement}) is expected
+    assert allows_everything({"Statement": [statement]}) is expected
+
+
 def test_checks_only_use_controls_they_declare():
     found = discovery(
         bucket(),
@@ -458,6 +678,11 @@ def test_checks_only_use_controls_they_declare():
         trail(),
         account(),
         instance(),
+        network_acl(ALLOW_ALL),
+        vpc(),
+        kms_key(),
+        file_system(),
+        policy(),
     )
     for _, checked, result in evaluate(found):
         assert result.reason != "This check couldn't be completed.", checked.id

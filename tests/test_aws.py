@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import boto3
 import pytest
+from botocore import handlers
 from botocore.awsrequest import AWSResponse
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
@@ -27,6 +28,7 @@ from app.scanning.types import (
     BUCKET,
     IAM_USER,
     INSTANCE,
+    KMS_KEY,
     SECURITY_GROUP,
     TRAIL,
     VOLUME,
@@ -67,8 +69,19 @@ def trust(monkeypatch):
     return fake
 
 
+# moto doesn't have Access Analyzer. Without this, the call would go to AWS.
+ANALYZERS = [{"type": "ACCOUNT", "status": "ACTIVE"}]
+
+
+def _list_analyzers(context, **_):
+    found = ANALYZERS if context["client_region"] == "us-east-1" else []
+    return SimpleNamespace(status_code=200), {"analyzers": found}
+
+
 @pytest.fixture
-def aws():
+def aws(monkeypatch):
+    fake = ("before-call.accessanalyzer.ListAnalyzers", _list_analyzers)
+    monkeypatch.setattr(handlers, "BUILTIN_HANDLERS", [*handlers.BUILTIN_HANDLERS, fake])
     with mock_aws():
         yield sessions.AwsSession(boto3.session.Session(), sessions.SCAN_CONFIG)
 
@@ -374,6 +387,37 @@ def test_discovery_reads_resources_and_the_checks_run_on_them(aws):
         GroupId=open_group, IpProtocol="tcp", FromPort=22, ToPort=22, CidrIp="0.0.0.0/0"
     )
     ec2.create_volume(AvailabilityZone="eu-west-1a", Size=8, Encrypted=False)
+    everything = {"Version": "2012-10-17"}
+    everything["Statement"] = [{"Effect": "Allow", "Action": "*", "Resource": "*"}]
+    created = iam.create_policy(PolicyName="everything", PolicyDocument=json.dumps(everything))
+    iam.attach_user_policy(UserName="key-user", PolicyArn=created["Policy"]["Arn"])
+    kms = boto3.client("kms", region_name="eu-west-1")
+    kms.enable_key_rotation(KeyId=kms.create_key()["KeyMetadata"]["KeyId"])
+    signing = kms.create_key(KeySpec="RSA_2048", KeyUsage="SIGN_VERIFY")["KeyMetadata"]["KeyId"]
+    kms.create_alias(AliasName="alias/signing", TargetKeyId=signing)
+    kms.create_alias(AliasName="alias/orders", TargetKeyId=kms.create_key()["KeyMetadata"]["KeyId"])
+    boto3.client("efs", region_name="eu-west-1").create_file_system(
+        CreationToken="files", Encrypted=False, Tags=[{"Key": "Name", "Value": "files"}]
+    )
+    logged = ec2.create_vpc(CidrBlock="10.1.0.0/16")["Vpc"]["VpcId"]
+    ec2.create_flow_logs(
+        ResourceIds=[logged],
+        ResourceType="VPC",
+        TrafficType="ALL",
+        LogDestinationType="s3",
+        LogDestination="arn:aws:s3:::private",
+    )
+    boto3.client("securityhub", region_name="eu-west-1").enable_security_hub()
+    config = boto3.client("config", region_name="eu-west-1")
+    config.put_configuration_recorder(
+        ConfigurationRecorder={
+            "name": "default",
+            "roleARN": f"arn:aws:iam::{ACCOUNT_ID}:role/config",
+            "recordingGroup": {"allSupported": True, "includeGlobalResourceTypes": True},
+        }
+    )
+    config.put_delivery_channel(DeliveryChannel={"name": "default", "s3BucketName": "private"})
+    config.start_configuration_recorder(ConfigurationRecorderName="default")
 
     found = discover(aws, ACCOUNT_ID, ["us-east-1", "eu-west-1"])
 
@@ -405,6 +449,24 @@ def test_discovery_reads_resources_and_the_checks_run_on_them(aws):
         "regionsWithoutDefaultEncryption": ["us-east-1"]
     }
     assert results["orders", "aws-rds-backups"].status == "fail"
+    assert results["everything", "aws-iam-admin-policy"].status == "fail"
+    assert results["orders", "aws-kms-rotation"].status == "fail"
+    assert results["signing", "aws-kms-rotation"].status == "not_applicable"
+    assert sum(a.resource_type == KMS_KEY for a in found.assets) == 3
+    assert results["files", "aws-efs-encryption"].status == "fail"
+    assert results[logged, "aws-vpc-flow-logs"].status == "pass"
+    assert results["private", "aws-s3-https-only"].status == "fail"
+    assert results[name, "aws-cloudtrail-s3-writes"].status == "fail"
+    assert results[name, "aws-iam-support-role"].status == "fail"
+    per_region = {
+        "aws-iam-access-analyzer": {"regionsWithoutAnalyzer": ["eu-west-1"]},
+        "aws-config-recording": {"regionsNotRecorded": ["us-east-1"]},
+        "aws-security-hub": {"regionsWithoutSecurityHub": ["us-east-1"]},
+    }
+    assert {r: results[name, r].evidence for r in per_region} == per_region
+    # AWS creates a default VPC, with a network ACL that allows everything
+    acls = [r for (_, rule_id), r in results.items() if rule_id == "aws-nacl-admin-open"]
+    assert {r.status for r in acls} == {"fail"}
     assert results["orders", "aws-rds-minor-upgrades"].status == "pass"
     assert results["audit", "aws-cloudtrail-bucket-logging"].status == "fail"
     assert results["key-user", "aws-iam-unused-credentials"].status == "pass"

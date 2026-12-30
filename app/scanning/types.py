@@ -17,6 +17,11 @@ IAM_USER = "AWS::IAM::User"
 IAM_ROLE = "AWS::IAM::Role"
 TRAIL = "AWS::CloudTrail::Trail"
 ACCOUNT = "AWS::Account"
+IAM_POLICY = "AWS::IAM::ManagedPolicy"
+KMS_KEY = "AWS::KMS::Key"
+FILE_SYSTEM = "AWS::EFS::FileSystem"
+VPC = "AWS::EC2::VPC"
+NETWORK_ACL = "AWS::EC2::NetworkAcl"
 
 # Low to high. "unknown" isn't ranked: it never counts as an increase.
 EXPOSURE_RANK = {"none": 0, "potential": 1, "likely": 2, "confirmed": 3}

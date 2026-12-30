@@ -75,6 +75,14 @@ def _missing_permissions(session: AwsSession, account_id: str) -> list[str]:
             if error_code(e) != "NoSuchPublicAccessBlockConfiguration":
                 raise
 
+    def security_hub():
+        try:
+            session.client("securityhub").describe_hub()
+        except AWS_ERRORS as e:
+            # Security Hub is off, which is an answer
+            if error_code(e) not in ("InvalidAccessException", "ResourceNotFoundException"):
+                raise
+
     probes: dict[str, Callable[[], Any]] = {
         "ec2:DescribeSecurityGroups": lambda: session.client("ec2").describe_security_groups(
             MaxResults=5
@@ -88,6 +96,17 @@ def _missing_permissions(session: AwsSession, account_id: str) -> list[str]:
         # Added later than the rest, so it also finds roles made from an old template
         "iam:GetAccountSummary": lambda: session.client("iam").get_account_summary(),
         "cloudtrail:DescribeTrails": lambda: session.client("cloudtrail").describe_trails(),
+        "kms:ListKeys": lambda: session.client("kms").list_keys(Limit=1),
+        "elasticfilesystem:DescribeFileSystems": lambda: session.client(
+            "efs"
+        ).describe_file_systems(MaxItems=1),
+        "config:DescribeConfigurationRecorders": lambda: session.client(
+            "config"
+        ).describe_configuration_recorders(),
+        "access-analyzer:ListAnalyzers": lambda: session.client("accessanalyzer").list_analyzers(
+            maxResults=1
+        ),
+        "securityhub:DescribeHub": security_hub,
     }
     missing = []
     for action, probe in probes.items():

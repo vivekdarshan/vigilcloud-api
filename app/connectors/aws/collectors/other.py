@@ -1,6 +1,6 @@
-"""RDS instances, IAM users and roles, CloudTrail trails and the account itself."""
+"""RDS instances, IAM users, roles and policies, CloudTrail trails and the account itself."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from app.connectors.aws.collectors.common import Reader, iso, pages, tags_to_dict
@@ -8,6 +8,7 @@ from app.connectors.aws.sessions import AwsSession
 from app.scanning.types import (
     ACCOUNT,
     DB_INSTANCE,
+    IAM_POLICY,
     IAM_ROLE,
     IAM_USER,
     TRAIL,
@@ -166,6 +167,77 @@ def iam_roles(session: AwsSession, _account_id: str) -> Iterator[DiscoveredAsset
         )
 
 
+ADMIN_POLICY = "arn:aws:iam::aws:policy/AdministratorAccess"
+
+
+def allows_everything(document: dict[str, Any]) -> bool:
+    """Whether a policy allows every action on every resource."""
+
+    def has(value: Any, *wildcards: str) -> bool:
+        return any(v in wildcards for v in (value if isinstance(value, list) else [value]))
+
+    statements = document.get("Statement", [])
+    return any(
+        s.get("Effect") == "Allow"
+        and has(s.get("Action"), "*", "*:*")
+        and has(s.get("Resource"), "*")
+        for s in (statements if isinstance(statements, list) else [statements])
+    )
+
+
+def iam_policies(session: AwsSession, _account_id: str) -> Iterator[DiscoveredAsset]:
+    """Attached policies: the customer's own, and AWS's full administrator one."""
+    iam = session.client("iam")
+    for p in pages(iam, "list_policies", "Policies", OnlyAttached=True):
+        arn = p["Arn"]
+        aws_managed = arn.startswith("arn:aws:iam::aws:")
+        if aws_managed and arn != ADMIN_POLICY:
+            continue
+        reader = Reader()
+        # Only the answer is kept, not the policy
+        everything = reader.read(
+            "policy document",
+            lambda arn=arn, version=p["DefaultVersionId"]: allows_everything(
+                iam.get_policy_version(PolicyArn=arn, VersionId=version)["PolicyVersion"][
+                    "Document"
+                ]
+            ),
+        )
+        yield DiscoveredAsset(
+            category="identity",
+            resource_type=IAM_POLICY,
+            resource_id=arn,
+            name=p["PolicyName"],
+            region="global",
+            scope_region="global",
+            configuration={
+                "kind": "iam_policy",
+                "awsManaged": aws_managed,
+                "attachmentCount": p.get("AttachmentCount"),
+                "allowsEverything": everything,
+                "readErrors": reader.errors,
+            },
+        )
+
+
+def _recorded(reads: bool, writes: bool) -> str:
+    if reads and writes:
+        return "all"
+    return "read_only" if reads else "write_only" if writes else "none"
+
+
+def _advanced(
+    selectors: dict[str, Any], category: str
+) -> Iterator[tuple[dict[str, Any], bool, bool]]:
+    """Each advanced selector for one kind of event: (other filters, reads, writes)."""
+    for s in selectors.get("AdvancedEventSelectors") or []:
+        fields = {f["Field"]: f for f in s["FieldSelectors"]}
+        if fields.pop("eventCategory", {}).get("Equals") != [category]:
+            continue
+        read_only = fields.pop("readOnly", {}).get("Equals")
+        yield fields, read_only in (None, ["true"]), read_only in (None, ["false"])
+
+
 def management_events(selectors: dict[str, Any]) -> str:
     """Which management (control-plane) events a trail records."""
     reads = writes = False
@@ -174,22 +246,35 @@ def management_events(selectors: dict[str, Any]) -> str:
             kind = s.get("ReadWriteType", "All")
             reads |= kind in ("All", "ReadOnly")
             writes |= kind in ("All", "WriteOnly")
-    for s in selectors.get("AdvancedEventSelectors") or []:
-        fields = {f["Field"]: f for f in s["FieldSelectors"]}
-        if fields.get("eventCategory", {}).get("Equals") != ["Management"]:
-            continue
+    for other, r, w in _advanced(selectors, "Management"):
         # Trails often leave out noisy sources such as KMS. Any other filter
         # means it doesn't record everything.
-        other = {k: f for k, f in fields.items() if k not in ("eventCategory", "readOnly")}
         source = other.pop("eventSource", None)
         if other or (source and set(source) - {"Field", "NotEquals"}):
             continue
-        read_only = fields.get("readOnly", {}).get("Equals")
-        reads |= read_only in (None, ["true"])
-        writes |= read_only in (None, ["false"])
-    if reads and writes:
-        return "all"
-    return "read_only" if reads else "write_only" if writes else "none"
+        reads |= r
+        writes |= w
+    return _recorded(reads, writes)
+
+
+def s3_object_events(selectors: dict[str, Any]) -> str:
+    """Which object-level events a trail records for every S3 bucket."""
+    reads = writes = False
+    for s in selectors.get("EventSelectors") or []:
+        if any(
+            r["Type"] == "AWS::S3::Object"
+            and {"arn:aws:s3", "arn:aws:s3:::"} & set(r.get("Values", []))
+            for r in s.get("DataResources", [])
+        ):
+            kind = s.get("ReadWriteType", "All")
+            reads |= kind in ("All", "ReadOnly")
+            writes |= kind in ("All", "WriteOnly")
+    for other, r, w in _advanced(selectors, "Data"):
+        # Any other filter, such as one bucket's name, leaves some objects out
+        if other.pop("resources.type", {}).get("Equals") == ["AWS::S3::Object"] and not other:
+            reads |= r
+            writes |= w
+    return _recorded(reads, writes)
 
 
 def trails(session: AwsSession, regions: list[str]) -> Iterator[DiscoveredAsset]:
@@ -208,8 +293,7 @@ def trails(session: AwsSession, regions: list[str]) -> Iterator[DiscoveredAsset]
         reader = Reader()
         status = reader.read("status", lambda c=client, arn=arn: c.get_trail_status(Name=arn))
         events = reader.read(
-            "event selectors",
-            lambda c=client, arn=arn: management_events(c.get_event_selectors(TrailName=arn)),
+            "event selectors", lambda c=client, arn=arn: c.get_event_selectors(TrailName=arn)
         )
         yield DiscoveredAsset(
             category="logging",
@@ -223,7 +307,8 @@ def trails(session: AwsSession, regions: list[str]) -> Iterator[DiscoveredAsset]
                 "multiRegion": bool(t.get("IsMultiRegionTrail")),
                 "isLogging": status["IsLogging"] if status else None,
                 "deliveryError": (status.get("LatestDeliveryError") or None) if status else None,
-                "managementEvents": events,
+                "managementEvents": None if events is None else management_events(events),
+                "s3ObjectEvents": None if events is None else s3_object_events(events),
                 "logFileValidation": bool(t.get("LogFileValidationEnabled")),
                 "kmsEncrypted": bool(t.get("KmsKeyId")),
                 "s3Bucket": t.get("S3BucketName"),
@@ -231,6 +316,35 @@ def trails(session: AwsSession, regions: list[str]) -> Iterator[DiscoveredAsset]
                 "readErrors": reader.errors,
             },
         )
+
+
+def _records_all(config: Any) -> bool:
+    """Whether AWS Config records every resource type in a region."""
+    running = {
+        s["name"]
+        for s in config.describe_configuration_recorder_status()["ConfigurationRecordersStatus"]
+        if s.get("recording") and str(s.get("lastStatus", "")).upper() != "FAILURE"
+    }
+    return any(
+        r["name"] in running and r.get("recordingGroup", {}).get("allSupported")
+        for r in config.describe_configuration_recorders()["ConfigurationRecorders"]
+    )
+
+
+def _finds_external_access(analyzer: Any) -> bool:
+    # The other types look for unused access instead
+    return any(
+        a["type"] in ("ACCOUNT", "ORGANIZATION") and a["status"] == "ACTIVE"
+        for a in pages(analyzer, "list_analyzers", "analyzers")
+    )
+
+
+def _root_uses_virtual_mfa(iam: Any) -> bool:
+    return any(
+        d.get("User", {}).get("Arn", "").endswith(":root")
+        or d["SerialNumber"].endswith(":mfa/root-account-mfa-device")
+        for d in pages(iam, "list_virtual_mfa_devices", "VirtualMFADevices")
+    )
 
 
 def account(session: AwsSession, account_id: str, regions: list[str]) -> Iterator[DiscoveredAsset]:
@@ -249,15 +363,40 @@ def account(session: AwsSession, account_id: str, regions: list[str]) -> Iterato
         lambda: iam.get_account_password_policy()["PasswordPolicy"],
         absent={"NoSuchEntity": {}},
     )
-    ebs_default = {
-        region: reader.read(
-            f"EBS default encryption in {region}",
-            lambda region=region: session.client("ec2", region).get_ebs_encryption_by_default()[
-                "EbsEncryptionByDefault"
-            ],
-        )
-        for region in regions
-    }
+    virtual_mfa = reader.read("root MFA type", lambda: _root_uses_virtual_mfa(iam))
+    support_roles = reader.read(
+        "support access",
+        lambda: [
+            r["RoleName"]
+            for r in pages(
+                iam,
+                "list_entities_for_policy",
+                "PolicyRoles",
+                PolicyArn="arn:aws:iam::aws:policy/AWSSupportAccess",
+            )
+        ],
+        absent={"NoSuchEntity": []},
+    )
+    certificates = reader.read(
+        "server certificates",
+        lambda: [
+            {"name": c["ServerCertificateName"], "expiresAt": iso(c.get("Expiration"))}
+            for c in pages(iam, "list_server_certificates", "ServerCertificateMetadataList")
+        ],
+    )
+
+    def by_region(
+        name: str, service: str, call: Callable[[Any], bool], absent: dict[str, Any] | None = None
+    ) -> dict[str, bool | None]:
+        return {
+            region: reader.read(
+                f"{name} in {region}",
+                lambda region=region: call(session.client(service, region)),
+                absent,
+            )
+            for region in regions
+        }
+
     yield DiscoveredAsset(
         category="identity",
         resource_type=ACCOUNT,
@@ -278,7 +417,25 @@ def account(session: AwsSession, account_id: str, regions: list[str]) -> Iterato
             "passwordReusePrevention": None
             if password_policy is None
             else password_policy.get("PasswordReusePrevention", 0),
-            "ebsEncryptionByDefault": ebs_default,
+            "rootVirtualMfa": virtual_mfa,
+            "supportRoles": support_roles,
+            "serverCertificates": certificates,
+            "ebsEncryptionByDefault": by_region(
+                "EBS default encryption",
+                "ec2",
+                lambda c: c.get_ebs_encryption_by_default()["EbsEncryptionByDefault"],
+            ),
+            "accessAnalyzer": by_region(
+                "Access Analyzer", "accessanalyzer", _finds_external_access
+            ),
+            "configRecording": by_region("AWS Config", "config", _records_all),
+            "securityHub": by_region(
+                "Security Hub",
+                "securityhub",
+                lambda c: bool(c.describe_hub()),
+                # What AWS answers when Security Hub is off
+                absent={"InvalidAccessException": False, "ResourceNotFoundException": False},
+            ),
             "readErrors": reader.errors,
         },
     )

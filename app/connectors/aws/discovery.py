@@ -4,19 +4,24 @@ import logging
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from app.connectors.aws.collectors import ec2, other, s3
+from app.connectors.aws.collectors import data, ec2, network, other, s3
 from app.connectors.aws.sessions import AWS_ERRORS, AwsSession, error_code
 from app.scanning.progress import NullReporter, ProgressReporter
 from app.scanning.types import (
     ACCOUNT,
     BUCKET,
     DB_INSTANCE,
+    FILE_SYSTEM,
+    IAM_POLICY,
     IAM_ROLE,
     IAM_USER,
     INSTANCE,
+    KMS_KEY,
+    NETWORK_ACL,
     SECURITY_GROUP,
     TRAIL,
     VOLUME,
+    VPC,
     DiscoveredAsset,
     Discovery,
     ScopeResult,
@@ -33,11 +38,16 @@ REGIONAL = {
     SECURITY_GROUP: ec2.security_groups,
     VOLUME: ec2.volumes,
     DB_INSTANCE: other.db_instances,
+    VPC: network.vpcs,
+    NETWORK_ACL: network.network_acls,
+    KMS_KEY: data.kms_keys,
+    FILE_SYSTEM: data.file_systems,
 }
 GLOBAL = {
     BUCKET: s3.buckets,
     IAM_USER: other.iam_users,
     IAM_ROLE: other.iam_roles,
+    IAM_POLICY: other.iam_policies,
 }
 
 

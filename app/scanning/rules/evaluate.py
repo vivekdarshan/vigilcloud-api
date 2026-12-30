@@ -184,6 +184,18 @@ def s3_versioning(asset: DiscoveredAsset, _: Discovery) -> Result:
     )
 
 
+def s3_https_only(asset: DiscoveredAsset, _: Discovery) -> Result:
+    value = asset.configuration["httpDenied"]
+    return _setting(
+        value,
+        "The bucket policy refuses unencrypted requests.",
+        "The bucket policy doesn't refuse requests sent over plain HTTP.",
+        "low",
+        "2.1.1",
+        {"httpDenied": value},
+    )
+
+
 # ---------------------------------------------------------------- security groups
 
 
@@ -368,6 +380,111 @@ def sg_default(asset: DiscoveredAsset, _: Discovery) -> Result:
             "outboundRuleCount": outbound,
             "attachedResources": attached,
         },
+    )
+
+
+# ---------------------------------------------------------------- networks
+
+
+def _acl_open(rules: list[dict[str, Any]], port: int, protocols: tuple[str, ...]) -> set[int]:
+    """IP versions from which anyone gets through. The lowest rule number wins."""
+    versions = set()
+    for version in (4, 6):
+        allowed = []
+        for rule in sorted(rules, key=lambda r: r["number"]):
+            if rule["protocol"] not in (*protocols, "all"):
+                continue
+            if rule["fromPort"] is not None and not rule["fromPort"] <= port <= rule["toPort"]:
+                continue
+            network = ipaddress.ip_network(rule["source"], strict=False)
+            if network.version != version:
+                continue
+            if rule["allow"]:
+                allowed.append(network)
+            elif network.prefixlen == 0:
+                break  # nothing after this applies
+        if any(n.prefixlen == 0 for n in ipaddress.collapse_addresses(allowed)):
+            versions.add(version)
+    return versions
+
+
+def network_acl_admin_ports(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    ssh = _acl_open(c["inboundRules"], 22, ("tcp",))
+    # RDP uses both, and either one is enough
+    rdp = _acl_open(c["inboundRules"], 3389, ("tcp",)) | _acl_open(
+        c["inboundRules"], 3389, ("udp",)
+    )
+    ports = [name for name, found in (("SSH (22)", ssh), ("RDP (3389)", rdp)) if found]
+    evidence = {"openPorts": ports, "subnetCount": c["subnetCount"], "isDefault": c["isDefault"]}
+    # The control is about 0.0.0.0/0, so an IPv6 rule alone doesn't fail it
+    controls = {"5.1": "fail" if 4 in ssh | rdp else "pass"}
+    if not ports:
+        return Result(
+            "pass",
+            "The network ACL doesn't let everyone reach SSH or RDP.",
+            evidence=evidence,
+            controls=controls,
+        )
+    used = c["subnetCount"] > 0
+    return Result(
+        "fail",
+        f"The network ACL lets any address reach {' and '.join(ports)}."
+        + (
+            " Security groups can still block it, so they are the only protection."
+            if used
+            else " No subnet uses it at the moment."
+        ),
+        severity="low" if used else "informational",
+        exposure="potential",
+        evidence=evidence,
+        controls=controls,
+    )
+
+
+def vpc_flow_logs(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    return _setting(
+        c["flowLogs"],
+        "Flow logs are on for the whole VPC.",
+        "The VPC has no working flow log, so there is no record of its network traffic.",
+        # AWS makes a default VPC in every region, and most are never used
+        "low" if c["isDefault"] else "medium",
+        "3.7",
+        {"flowLogs": c["flowLogs"], "isDefault": c["isDefault"]},
+    )
+
+
+# ---------------------------------------------------------------- KMS and EFS
+
+
+def kms_rotation(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    if c["rotatable"] is False:
+        return Result("not_applicable", "AWS can't rotate this type of key automatically.")
+    if c["state"] not in (None, "Enabled"):
+        return Result("not_applicable", "The key is turned off or about to be deleted.")
+    return _setting(
+        c["rotationEnabled"],
+        "AWS rotates the key automatically.",
+        "Automatic rotation is off, so the same key material is used indefinitely.",
+        "low",
+        "3.6",
+        {"rotationEnabled": c["rotationEnabled"]},
+        f"aws kms enable-key-rotation --key-id {shlex.quote(asset.resource_id)}"
+        f" --region {asset.region}",
+    )
+
+
+def efs_encryption(asset: DiscoveredAsset, _: Discovery) -> Result:
+    value = asset.configuration["encrypted"]
+    return _setting(
+        value,
+        "The file system is encrypted.",
+        "The file system is not encrypted, and encryption can't be turned on later.",
+        "medium",
+        "2.4.1",
+        {"encrypted": value},
     )
 
 
@@ -637,7 +754,46 @@ def iam_direct_policies(asset: DiscoveredAsset, _: Discovery) -> Result:
     )
 
 
+def iam_admin_policy(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    count = c["attachmentCount"]
+    return _setting(
+        None if c["allowsEverything"] is None else not c["allowsEverything"],
+        "The policy doesn't allow every action on every resource.",
+        "The policy allows every action on every resource, and is attached to"
+        f" {count or 'some'} user{'' if count == 1 else 's'}, group{'' if count == 1 else 's'} or"
+        f" role{'' if count == 1 else 's'}.",
+        "medium",
+        "1.16",
+        {
+            "allowsEverything": c["allowsEverything"],
+            "attachmentCount": count,
+            "awsManaged": c["awsManaged"],
+        },
+    )
+
+
 # ---------------------------------------------------------------- the account
+
+
+def _every_region(
+    regions: dict[str, bool | None],
+    good: str,
+    bad: str,
+    severity: str,
+    control: str,
+    evidence_key: str,
+) -> Result:
+    """A setting that each region has its own copy of."""
+    off = [r for r, on in regions.items() if on is False]
+    return _setting(
+        False if off else None if None in regions.values() or not regions else True,
+        f"{good} in every scanned region.",
+        f"{bad} in {len(off)} of {len(regions)} scanned regions.",
+        severity,
+        control,
+        {evidence_key: off},
+    )
 
 
 def root_mfa(asset: DiscoveredAsset, _: Discovery) -> Result:
@@ -698,16 +854,103 @@ def password_reuse(asset: DiscoveredAsset, _: Discovery) -> Result:
 
 
 def ebs_default_encryption(asset: DiscoveredAsset, _: Discovery) -> Result:
-    regions = asset.configuration["ebsEncryptionByDefault"]
-    off = [r for r, on in regions.items() if on is False]
-    return _setting(
-        False if off else None if None in regions.values() or not regions else True,
-        "New EBS volumes are encrypted by default in every scanned region.",
-        f"New EBS volumes aren't encrypted by default in {len(off)} of {len(regions)} scanned"
-        " regions.",
+    return _every_region(
+        asset.configuration["ebsEncryptionByDefault"],
+        "New EBS volumes are encrypted by default",
+        "New EBS volumes aren't encrypted by default",
         "medium",
         "2.2.1",
-        {"regionsWithoutDefaultEncryption": off},
+        "regionsWithoutDefaultEncryption",
+    )
+
+
+def access_analyzer(asset: DiscoveredAsset, _: Discovery) -> Result:
+    return _every_region(
+        asset.configuration["accessAnalyzer"],
+        "IAM Access Analyzer looks for outside access",
+        "This account has no IAM Access Analyzer for outside access",
+        "low",
+        "1.20",
+        "regionsWithoutAnalyzer",
+    )
+
+
+def config_recording(asset: DiscoveredAsset, _: Discovery) -> Result:
+    return _every_region(
+        asset.configuration["configRecording"],
+        "AWS Config records every resource type",
+        "AWS Config doesn't record every resource type",
+        "medium",
+        "3.3",
+        "regionsNotRecorded",
+    )
+
+
+def security_hub(asset: DiscoveredAsset, _: Discovery) -> Result:
+    return _every_region(
+        asset.configuration["securityHub"],
+        "Security Hub is on",
+        "Security Hub is off",
+        "low",
+        "4.16",
+        "regionsWithoutSecurityHub",
+    )
+
+
+def root_hardware_mfa(asset: DiscoveredAsset, _: Discovery) -> Result:
+    c = asset.configuration
+    if c["rootPassword"] is False:
+        return Result(
+            "not_applicable", "The root user has no password, so nobody can sign in as root."
+        )
+    evidence = {"rootMfa": c["rootMfa"], "rootVirtualMfa": c["rootVirtualMfa"]}
+    if c["rootMfa"] is False:
+        return Result(
+            "fail",
+            "The root user has no MFA at all, so it has no hardware MFA either.",
+            severity="low",
+            evidence=evidence,
+            controls={"1.6": "fail"},
+        )
+    virtual = c["rootVirtualMfa"]
+    return _setting(
+        None if c["rootMfa"] is None or virtual is None else not virtual,
+        "The root user has hardware MFA, such as a security key.",
+        "The root user's MFA is an authenticator app, which can be phished or copied with the"
+        " phone.",
+        "low",
+        "1.6",
+        evidence,
+    )
+
+
+def support_role(asset: DiscoveredAsset, _: Discovery) -> Result:
+    roles = asset.configuration["supportRoles"]
+    return _setting(
+        None if roles is None else bool(roles),
+        "A role can manage cases with AWS Support.",
+        "No role has the AWSSupportAccess policy, so in an incident nobody may be able to contact"
+        " AWS Support without administrator access.",
+        "low",
+        "1.17",
+        {"supportRoles": roles},
+    )
+
+
+def expired_certificates(asset: DiscoveredAsset, discovery: Discovery) -> Result:
+    certificates = asset.configuration["serverCertificates"]
+    expired = [
+        c
+        for c in certificates or []
+        if c["expiresAt"] and datetime.fromisoformat(c["expiresAt"]) < discovery.collected_at
+    ]
+    return _setting(
+        None if certificates is None else not expired,
+        "IAM stores no expired certificates.",
+        f"IAM still stores expired certificates: {', '.join(c['name'] for c in expired)}.",
+        "low",
+        "1.19",
+        {"expiredCertificates": expired},
     )
 
 
@@ -813,3 +1056,36 @@ def cloudtrail_logging(_: DiscoveredAsset, discovery: Discovery) -> Result:
         )
         reason = f"No trail records all management events in every region: {summary}."
     return Result("fail", reason, severity="high", evidence=evidence, controls={"3.1": "fail"})
+
+
+def _object_logging(discovery: Discovery, kind: str, control: str) -> Result:
+    """Passes if one working trail covers the objects of every bucket."""
+    uncertain = not discovery.is_complete(TRAIL, "global")
+    for trail in discovery.of_type(TRAIL):
+        c = trail.configuration
+        if not c["multiRegion"] or c["isLogging"] is False or c["deliveryError"]:
+            continue
+        if c["s3ObjectEvents"] is None or c["isLogging"] is None:
+            uncertain = True
+        elif c["s3ObjectEvents"] in ("all", f"{kind}_only"):
+            return Result(
+                "pass",
+                f"{trail.name} records object {kind}s in every S3 bucket.",
+                evidence={"trail": trail.name},
+                controls={control: "pass"},
+            )
+    return _setting(
+        None if uncertain else False,
+        "",
+        f"No working trail records object {kind}s in every S3 bucket.",
+        "low",
+        control,
+    )
+
+
+def s3_write_logging(_: DiscoveredAsset, discovery: Discovery) -> Result:
+    return _object_logging(discovery, "write", "3.8")
+
+
+def s3_read_logging(_: DiscoveredAsset, discovery: Discovery) -> Result:
+    return _object_logging(discovery, "read", "3.9")
