@@ -3564,6 +3564,7 @@
           "Alerts"
         ],
         "summary": "List Alerts",
+        "description": "Newest first. With `unread`, `total` is your number of unread alerts.",
         "operationId": "list_alerts",
         "security": [
           {
@@ -3571,6 +3572,18 @@
           }
         ],
         "parameters": [
+          {
+            "name": "unread",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only alerts you haven't read",
+              "default": false,
+              "title": "Unread"
+            },
+            "description": "Only alerts you haven't read"
+          },
           {
             "name": "limit",
             "in": "query",
