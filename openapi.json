@@ -1065,7 +1065,7 @@
           "Organisation"
         ],
         "summary": "Invite",
-        "description": "Returns a one-time token to share with the person. No email is sent yet.",
+        "description": "Returns a one-time token to share with the person. No email is sent yet.\n\nIt replaces any earlier invitation for the same email address.",
         "operationId": "invite",
         "requestBody": {
           "content": {

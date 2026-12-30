@@ -299,6 +299,27 @@ def test_members_of_another_tenant_cannot_be_changed(owner, other_owner):
     assert other_owner.request("DELETE", f"/members/{member_id}").status_code == 404
 
 
+def test_a_new_invitation_replaces_the_old_one(owner, other_owner):
+    other_owner.post("/invitations", json={"email": "again@example.com", "role": "viewer"})
+    old = owner.post("/invitations", json={"email": "again@example.com", "role": "admin"})
+    new = owner.post("/invitations", json={"email": "Again@example.com", "role": "viewer"})
+    assert [i["id"] for i in owner.get("/invitations").json()] == [new.json()["id"]]
+    lookup = "/api/v1/auth/invitations/lookup"
+    client = TestClient(app)
+    assert client.post(lookup, json={"token": old.json()["token"]}).status_code == 404
+    assert client.post(lookup, json={"token": new.json()["token"]}).status_code == 200
+    # Another organisation's invitation for the same person is left alone
+    assert len(other_owner.get("/invitations").json()) == 1
+
+
+def test_members_cannot_be_invited_again(owner, other_owner):
+    again = owner.post("/invitations", json={"email": owner.email.upper(), "role": "viewer"})
+    assert (again.status_code, again.json()["code"]) == (409, "already_member")
+    # Belonging to a different organisation is fine, and isn't revealed
+    other = owner.post("/invitations", json={"email": other_owner.email, "role": "viewer"})
+    assert other.status_code == 201
+
+
 def test_invitations_work_once(owner):
     created = owner.post("/invitations", json={"email": "Once@Example.com", "role": "viewer"})
     token = created.json()["token"]

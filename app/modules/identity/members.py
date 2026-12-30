@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from pydantic import EmailStr
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.audit import audit
@@ -163,12 +163,27 @@ def list_invitations(
 def invite(
     body: InviteInput, ctx: Annotated[RequestContext, Depends(require("members:manage"))]
 ) -> InvitationCreated:
-    """Returns a one-time token to share with the person. No email is sent yet."""
+    """Returns a one-time token to share with the person. No email is sent yet.
+
+    It replaces any earlier invitation for the same email address.
+    """
     _check_can_grant(ctx, body.role)
+    email = body.email.lower()
+    joined = ctx.db.scalar(
+        select(TenantMember.id)
+        .join(User, User.id == TenantMember.user_id)
+        .where(TenantMember.tenant_id == ctx.tenant_id, User.email == email)
+    )
+    if joined:
+        raise ApiError(409, "already_member", "This person is already a member.")
+    # Otherwise an old link would keep working, perhaps with a different role
+    ctx.db.execute(
+        delete(Invitation).where(Invitation.email == email, Invitation.accepted_at.is_(None))
+    )
     token, token_hash = new_token()
     invitation = Invitation(
         tenant_id=ctx.tenant_id,
-        email=body.email.lower(),
+        email=email,
         role_key=body.role,
         token_hash=token_hash,
         invited_by=ctx.user_id,
