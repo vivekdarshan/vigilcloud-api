@@ -497,6 +497,22 @@ def test_alerts_are_marked_read_for_one_person(env):
     assert owner.post("/alerts/read", json={"ids": "all"}).status_code == 204
     assert owner.get("/alerts").json()["items"][0]["read"] is True
     assert colleague.get("/alerts").json()["items"][0]["read"] is False
+    assert owner.get("/alerts?unread=true").json()["total"] == 0
+
+
+def test_unread_alerts_are_counted_and_read_one_at_a_time(env):
+    run, owner = env
+    run(bucket("site", **PUBLIC_BUCKET), OPEN_GROUP)
+    everything = owner.get("/alerts").json()
+    unread = owner.get("/alerts?unread=true").json()
+    assert unread["total"] == everything["total"] >= 2
+    assert owner.get("/alerts?unread=true&limit=1").json()["total"] == unread["total"]
+    first = unread["items"][0]["id"]
+    assert owner.post("/alerts/read", json={"ids": [first]}).status_code == 204
+    after = owner.get("/alerts?unread=true").json()
+    assert after["total"] == unread["total"] - 1
+    assert first not in [a["id"] for a in after["items"]]
+    assert owner.get("/alerts").json()["total"] == everything["total"]
 
 
 def test_automatic_fixes_are_not_available(env):

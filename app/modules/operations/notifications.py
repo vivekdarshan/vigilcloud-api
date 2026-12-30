@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import Field
 from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as upsert
@@ -50,8 +50,11 @@ class MarkAlertsReadInput(ApiInput):
 
 @router.get("/alerts")
 def list_alerts(
-    ctx: Annotated[RequestContext, Depends(require("alerts:read"))], page: Paging
+    ctx: Annotated[RequestContext, Depends(require("alerts:read"))],
+    page: Paging,
+    unread: Annotated[bool, Query(description="Only alerts you haven't read")] = False,
 ) -> Page[AlertOut]:
+    """Newest first. With `unread`, `total` is your number of unread alerts."""
     query = select(Notification, NotificationRead.notification_id.is_not(None)).outerjoin(
         NotificationRead,
         and_(
@@ -59,6 +62,9 @@ def list_alerts(
             NotificationRead.user_id == ctx.user_id,
         ),
     )
+    if unread:
+        query = query.where(NotificationRead.notification_id.is_(None))
+    total = ctx.db.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = ctx.db.execute(
         query.order_by(Notification.created_at.desc(), Notification.id)
         .limit(page.limit)
@@ -78,7 +84,6 @@ def list_alerts(
         )
         for a, read in rows
     ]
-    total = ctx.db.scalar(select(func.count()).select_from(Notification)) or 0
     return Page(items=items, total=total, limit=page.limit, offset=page.offset)
 
 
