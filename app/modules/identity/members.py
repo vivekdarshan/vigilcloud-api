@@ -77,6 +77,10 @@ def _get_member(ctx: RequestContext, member_id: UUID) -> TenantMember:
     return member
 
 
+def _name(ctx: RequestContext, member: TenantMember) -> str:
+    return ctx.db.scalars(select(User.full_name).where(User.id == member.user_id)).one()
+
+
 def _flush_member_change(ctx: RequestContext) -> None:
     try:
         ctx.db.flush()
@@ -128,7 +132,15 @@ def change_role(
     _check_can_grant(ctx, body.role)
     before, member.role_key = member.role_key, body.role
     _flush_member_change(ctx)
-    audit(ctx, "member.role_changed", "member", member.user_id, before=before, after=body.role)
+    audit(
+        ctx,
+        "member.role_changed",
+        "member",
+        member.user_id,
+        name=_name(ctx, member),
+        before=before,
+        after=body.role,
+    )
     ctx.db.commit()
 
 
@@ -137,9 +149,10 @@ def remove_member(
     member_id: UUID, ctx: Annotated[RequestContext, Depends(require("members:manage"))]
 ) -> None:
     member = _get_member(ctx, member_id)
+    name = _name(ctx, member)  # not readable once they've left
     ctx.db.delete(member)
     _flush_member_change(ctx)
-    audit(ctx, "member.removed", "member", member.user_id, role=member.role_key)
+    audit(ctx, "member.removed", "member", member.user_id, name=name, role=member.role_key)
     ctx.db.commit()
 
 
