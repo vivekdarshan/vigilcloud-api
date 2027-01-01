@@ -10,7 +10,9 @@
 - [x] Scan engine with 28 AWS checks
 - [ ] First scan of a real AWS account (only simulated AWS so far)
 - [x] Compliance screen for the CIS AWS benchmark
-- [ ] Alerts, members and audit log screens (their APIs exist)
+- [x] Alerts and members screens, with invitation links
+- [x] Checks on every pull request
+- [ ] Audit log screen (its API exists)
 - [ ] More checks, towards 100-150, and reports
 - [ ] Azure connector, then Google Cloud
 
