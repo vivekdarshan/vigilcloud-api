@@ -48,7 +48,7 @@ def outcome(result: Result):
 
 
 def test_every_check_has_an_id_and_guidance():
-    assert len(RULES) == 42
+    assert len(RULES) == 57
     assert len({r.id for r in RULES}) == len(RULES)
     assert all(r.fix_steps and r.fix_summary and r.why_it_matters for r in RULES)
 

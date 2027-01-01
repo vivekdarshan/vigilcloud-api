@@ -9,6 +9,7 @@ from sqlalchemy import insert
 from app.core.db import api_engine, tenant_transaction, worker_engine
 from app.models import ScanJob
 from app.scanning.engine import Job, save_scan
+from app.scanning.rules.alarms import ACTIVITIES
 from app.scanning.types import (
     ACCOUNT,
     BUCKET,
@@ -30,6 +31,7 @@ from app.scanning.types import (
 from app.worker.main import claim
 
 REGION = "us-east-1"
+LOG_GROUP = "arn:aws:logs:us-east-1:123456789012:log-group:trail-logs:*"
 ON = {
     "BlockPublicAcls": True,
     "IgnorePublicAcls": True,
@@ -172,9 +174,15 @@ def trail(name: str = "main", **config) -> DiscoveredAsset:
             "logFileValidation": True,
             "kmsEncrypted": True,
             "s3Bucket": "data",
+            "logGroup": LOG_GROUP,
+            "logFilters": [log_filter(a.pattern) for a in ACTIVITIES],
             **config,
         },
     )
+
+
+def log_filter(pattern: str, **config) -> dict[str, Any]:
+    return {"filter": "f", "pattern": pattern, "alarms": ["a"], "notifies": True, **config}
 
 
 def account(**config) -> DiscoveredAsset:
