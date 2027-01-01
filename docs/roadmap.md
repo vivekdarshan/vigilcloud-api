@@ -7,12 +7,12 @@
 - [x] AWS connection, discovery and normalized inventory
 - [x] Dashboard, cloud accounts and asset screens
 - [x] Findings list, details and triage
-- [x] Scan engine with 28 AWS checks
+- [x] Scan engine with 57 AWS checks, covering every automated CIS AWS control
 - [ ] First scan of a real AWS account (only simulated AWS so far)
 - [x] Compliance screen for the CIS AWS benchmark
 - [x] Alerts and members screens, with invitation links
 - [x] Checks on every pull request
-- [ ] Audit log screen (its API exists)
+- [x] Audit log screen
 - [ ] More checks, towards 100-150, and reports
 - [ ] Azure connector, then Google Cloud
 
