@@ -17,7 +17,7 @@ from app.core.schemas import Problem
 from app.modules.cloud import accounts, assets
 from app.modules.compliance import router as compliance
 from app.modules.identity import auth, members
-from app.modules.operations import audit_logs, notifications, scans
+from app.modules.operations import audit_logs, notifications, reports, scans
 from app.modules.remediation import router as remediation
 from app.modules.security import dashboard, findings
 
@@ -33,6 +33,7 @@ MODULES = (
     compliance,
     notifications,
     remediation,
+    reports,
     audit_logs,
 )
 

@@ -13,7 +13,8 @@
 - [x] Alerts and members screens, with invitation links
 - [x] Checks on every pull request
 - [x] Audit log screen
-- [ ] More checks, towards 100-150, and reports
+- [x] Reports: security summary, CIS compliance, CSV downloads
+- [ ] More checks, towards 100-150
 - [ ] Azure connector, then Google Cloud
 
 ## Later
