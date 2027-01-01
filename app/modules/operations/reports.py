@@ -139,16 +139,15 @@ def _accounts(ctx: RequestContext) -> list[ReportAccount]:
     ):
         counts.setdefault(account_id, {})[severity] = count
     # The latest finished scan of each account
-    last_scans = dict(
-        ctx.db.execute(
+    last_scans: dict[UUID, str] = {
+        account_id: status
+        for account_id, status in ctx.db.execute(
             select(ScanJob.cloud_account_id, ScanJob.status)
             .ext(distinct_on(ScanJob.cloud_account_id))
             .where(ScanJob.status.in_(("succeeded", "partial", "failed")))
             .order_by(ScanJob.cloud_account_id, ScanJob.finished_at.desc())
         )
-        .tuples()
-        .all()
-    )
+    }
     return [
         ReportAccount(
             id=a.id,
