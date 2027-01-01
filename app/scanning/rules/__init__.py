@@ -6,6 +6,7 @@ have to update their CloudFormation stack.
 """
 
 from app.scanning.rules import evaluate as ev
+from app.scanning.rules.alarms import ALARM_RULES
 from app.scanning.types import (
     ACCOUNT,
     BUCKET,
@@ -837,6 +838,7 @@ RULES: tuple[Rule, ...] = (
         effort="minutes",
         evaluate=ev.s3_read_logging,
     ),
+    *ALARM_RULES,
 )
 
 RULES_BY_ID = {rule.id: rule for rule in RULES}
@@ -847,3 +849,4 @@ RULE_DEPENDENCIES["aws-cloudtrail-logging"] = (ACCOUNT, TRAIL)
 RULE_DEPENDENCIES["aws-cloudtrail-bucket-logging"] = (TRAIL, BUCKET)
 RULE_DEPENDENCIES["aws-cloudtrail-s3-writes"] = (ACCOUNT, TRAIL)
 RULE_DEPENDENCIES["aws-cloudtrail-s3-reads"] = (ACCOUNT, TRAIL)
+RULE_DEPENDENCIES.update({rule.id: (ACCOUNT, TRAIL) for rule in ALARM_RULES})

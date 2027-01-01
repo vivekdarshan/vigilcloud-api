@@ -83,7 +83,7 @@ def discover(
         for resource_type, function in GLOBAL.items()
     ]
     jobs.append((ACCOUNT, "global", lambda: other.account(session, account_id, regions)))
-    jobs.append((TRAIL, "global", lambda: other.trails(session, regions)))
+    jobs.append((TRAIL, "global", lambda: other.trails(session, account_id, regions)))
     jobs.extend(
         (resource_type, region, lambda f=function, r=region: f(session, r))
         for resource_type, function in REGIONAL.items()

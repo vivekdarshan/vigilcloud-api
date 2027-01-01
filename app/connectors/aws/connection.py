@@ -107,6 +107,12 @@ def _missing_permissions(session: AwsSession, account_id: str) -> list[str]:
             maxResults=1
         ),
         "securityhub:DescribeHub": security_hub,
+        "cloudwatch:DescribeAlarms": lambda: session.client("cloudwatch").describe_alarms(
+            MaxRecords=1
+        ),
+        "logs:DescribeMetricFilters": lambda: session.client("logs").describe_metric_filters(
+            limit=1
+        ),
     }
     missing = []
     for action, probe in probes.items():

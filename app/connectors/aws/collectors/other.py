@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from app.connectors.aws.collectors.alarms import AlarmReader
 from app.connectors.aws.collectors.common import Reader, iso, pages, tags_to_dict
 from app.connectors.aws.sessions import AwsSession
 from app.scanning.types import (
@@ -277,7 +278,7 @@ def s3_object_events(selectors: dict[str, Any]) -> str:
     return _recorded(reads, writes)
 
 
-def trails(session: AwsSession, regions: list[str]) -> Iterator[DiscoveredAsset]:
+def trails(session: AwsSession, account_id: str, regions: list[str]) -> Iterator[DiscoveredAsset]:
     # A region lists its own trails, plus copies of multi-region trails from
     # elsewhere. Those can live in a region we don't scan, so include copies
     # and keep each trail once.
@@ -287,6 +288,7 @@ def trails(session: AwsSession, regions: list[str]) -> Iterator[DiscoveredAsset]
         for t in client.describe_trails(includeShadowTrails=True)["trailList"]:
             found.setdefault(t["TrailARN"], t)
 
+    alarm_reader = AlarmReader(session, account_id)
     for arn, t in found.items():
         home = t.get("HomeRegion") or arn.split(":")[3]
         client = session.client("cloudtrail", home)
@@ -312,6 +314,8 @@ def trails(session: AwsSession, regions: list[str]) -> Iterator[DiscoveredAsset]
                 "logFileValidation": bool(t.get("LogFileValidationEnabled")),
                 "kmsEncrypted": bool(t.get("KmsKeyId")),
                 "s3Bucket": t.get("S3BucketName"),
+                "logGroup": t.get("CloudWatchLogsLogGroupArn"),
+                "logFilters": alarm_reader.read(t.get("CloudWatchLogsLogGroupArn"), reader),
                 "organizationTrail": bool(t.get("IsOrganizationTrail")),
                 "readErrors": reader.errors,
             },

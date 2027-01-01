@@ -15,6 +15,7 @@ SCAN_ACTIONS: tuple[str, ...] = (
     "cloudtrail:DescribeTrails",
     "cloudtrail:GetEventSelectors",
     "cloudtrail:GetTrailStatus",
+    "cloudwatch:DescribeAlarms",
     "config:DescribeConfigurationRecorderStatus",
     "config:DescribeConfigurationRecorders",
     "ec2:DescribeFlowLogs",
@@ -50,6 +51,7 @@ SCAN_ACTIONS: tuple[str, ...] = (
     "kms:GetKeyRotationStatus",
     "kms:ListAliases",
     "kms:ListKeys",
+    "logs:DescribeMetricFilters",
     "organizations:DescribeEffectivePolicy",
     "organizations:DescribeOrganization",
     "rds:DescribeDBInstances",
@@ -66,6 +68,7 @@ SCAN_ACTIONS: tuple[str, ...] = (
     "s3:GetEncryptionConfiguration",
     "s3:ListAllMyBuckets",
     "securityhub:DescribeHub",
+    "sns:ListSubscriptionsByTopic",
 )
 
 ROLE_NAME = "VigilSecurityAudit"
