@@ -16,7 +16,7 @@ from app.models import AuditLog, CloudAccount, SecurityFinding, User
 
 router = APIRouter(tags=["Audit log"])
 
-AuditCategory = Literal["sign_in", "members", "accounts", "scans", "findings"]
+AuditCategory = Literal["sign_in", "members", "accounts", "scans", "findings", "reports"]
 
 # What the actions in each category start with
 CATEGORIES: dict[AuditCategory, tuple[str, ...]] = {
@@ -25,6 +25,7 @@ CATEGORIES: dict[AuditCategory, tuple[str, ...]] = {
     "accounts": ("cloud_account.", "aws."),
     "scans": ("scan.",),
     "findings": ("finding.",),
+    "reports": ("report.",),
 }
 
 # Where to look up the current name of a target

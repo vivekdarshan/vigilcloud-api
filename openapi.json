@@ -3932,6 +3932,237 @@
         ]
       }
     },
+    "/api/v1/reports/summary": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Get Summary Report",
+        "description": "Where things stand now, and what changed in the last 30 days.",
+        "operationId": "get_summary_report",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummaryReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for your role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/reports/findings.csv": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Download Findings",
+        "description": "Every finding that isn't resolved, worst first. Suppressed ones are included.",
+        "operationId": "download_findings",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for your role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/reports/compliance.csv": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "Download Compliance",
+        "description": "One row for each CIS AWS control.",
+        "operationId": "download_compliance",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for your role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/audit-logs": {
       "get": {
         "tags": [
@@ -3958,7 +4189,8 @@
                     "members",
                     "accounts",
                     "scans",
-                    "findings"
+                    "findings",
+                    "reports"
                   ],
                   "type": "string"
                 },
@@ -6263,6 +6495,178 @@
         ],
         "title": "RemediationSettings"
       },
+      "ReportAccount": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "providerAccountId": {
+            "type": "string",
+            "title": "Provideraccountid"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "production",
+              "staging",
+              "development",
+              "shared"
+            ],
+            "title": "Environment"
+          },
+          "openFindings": {
+            "$ref": "#/components/schemas/SeverityCounts"
+          },
+          "lastScanAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastscanat"
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "failed",
+              "not_scanned",
+              "connection_lost"
+            ],
+            "title": "Coverage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "providerAccountId",
+          "environment",
+          "openFindings",
+          "lastScanAt",
+          "coverage"
+        ],
+        "title": "ReportAccount"
+      },
+      "ReportCompliance": {
+        "properties": {
+          "framework": {
+            "type": "string",
+            "title": "Framework"
+          },
+          "passed": {
+            "type": "integer",
+            "title": "Passed"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "notAssessed": {
+            "type": "integer",
+            "title": "Notassessed"
+          },
+          "manual": {
+            "type": "integer",
+            "title": "Manual"
+          }
+        },
+        "type": "object",
+        "required": [
+          "framework",
+          "passed",
+          "failed",
+          "notAssessed",
+          "manual"
+        ],
+        "title": "ReportCompliance"
+      },
+      "ReportIssue": {
+        "properties": {
+          "ruleId": {
+            "type": "string",
+            "title": "Ruleid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "informational"
+            ],
+            "title": "Severity",
+            "description": "The worst among them"
+          },
+          "findings": {
+            "type": "integer",
+            "title": "Findings"
+          },
+          "findingsAtSeverity": {
+            "type": "integer",
+            "title": "Findingsatseverity",
+            "description": "How many are as bad as the worst"
+          },
+          "accounts": {
+            "type": "integer",
+            "title": "Accounts"
+          },
+          "whyItMatters": {
+            "type": "string",
+            "title": "Whyitmatters"
+          },
+          "fixSummary": {
+            "type": "string",
+            "title": "Fixsummary"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "minutes",
+                  "hours",
+                  "days"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ruleId",
+          "title",
+          "severity",
+          "findings",
+          "findingsAtSeverity",
+          "accounts",
+          "whyItMatters",
+          "fixSummary",
+          "effort"
+        ],
+        "title": "ReportIssue",
+        "description": "Open findings of the same kind, which usually share one fix."
+      },
       "RoleInput": {
         "properties": {
           "role": {
@@ -6602,6 +7006,91 @@
           "informational"
         ],
         "title": "SeverityCounts"
+      },
+      "SummaryReport": {
+        "properties": {
+          "organization": {
+            "type": "string",
+            "title": "Organization"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generatedat"
+          },
+          "generatedBy": {
+            "type": "string",
+            "title": "Generatedby"
+          },
+          "periodDays": {
+            "type": "integer",
+            "title": "Perioddays"
+          },
+          "overview": {
+            "$ref": "#/components/schemas/DashboardSummary"
+          },
+          "trend": {
+            "items": {
+              "$ref": "#/components/schemas/TrendPoint"
+            },
+            "type": "array",
+            "title": "Trend"
+          },
+          "newFindings": {
+            "type": "integer",
+            "title": "Newfindings",
+            "description": "First seen in the period, fixed since or not"
+          },
+          "closedFindings": {
+            "type": "integer",
+            "title": "Closedfindings",
+            "description": "Closed in the period: fixed, or the resource was removed"
+          },
+          "suppressedFindings": {
+            "type": "integer",
+            "title": "Suppressedfindings",
+            "description": "Accepted by your team, so not counted as open"
+          },
+          "topIssues": {
+            "items": {
+              "$ref": "#/components/schemas/ReportIssue"
+            },
+            "type": "array",
+            "title": "Topissues",
+            "description": "Worst first, then the most findings"
+          },
+          "totalIssues": {
+            "type": "integer",
+            "title": "Totalissues"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/ReportAccount"
+            },
+            "type": "array",
+            "title": "Accounts"
+          },
+          "compliance": {
+            "$ref": "#/components/schemas/ReportCompliance"
+          }
+        },
+        "type": "object",
+        "required": [
+          "organization",
+          "generatedAt",
+          "generatedBy",
+          "periodDays",
+          "overview",
+          "trend",
+          "newFindings",
+          "closedFindings",
+          "suppressedFindings",
+          "topIssues",
+          "totalIssues",
+          "accounts",
+          "compliance"
+        ],
+        "title": "SummaryReport"
       },
       "SwitchTenantInput": {
         "properties": {
